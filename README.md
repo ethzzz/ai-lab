@@ -12,9 +12,23 @@ AI 知识库问答助手 —— 传统开发工程师转型 AI 工程师的分�
 | 1 | LLM 聊天服务：SSE 流式输出 + 模型抽象层 + 提示词预设 + 聊天页 | 已完成 |
 | 2 | RAG 最小闭环：文档上传、切块、Embedding、向量检索、带引用回答 | 未开始 |
 | 3 | 检索质量升级：混合检索、重排、对话历史改写、引用溯源 | 未开始 |
-| 4 | 工具调用：Function Calling / MCP、结构化输出 | 未开始 |
-| 5 | Agent 化：多步任务、记忆与规划 | 未开始 |
+| 4 | 工具调用：Function Calling、工具注册表与 JSON Schema 契约 | 已完成 |
+| 5 | Agent 化：ReAct 多步推理工作台（`/#/agent`）、工具观测闭环与轨迹回放 | 已完成 |
 | 6 | 工程化：评测集、LLM-as-judge、成本看板、安全护栏 | 未开始 |
+
+## ReAct Agent 工作台（独立应用）
+
+顶部第二个应用（路由 `/#/agent`）：面向复杂多步任务的可视化 ReAct（Reasoning + Acting）工具调用工作台，实时流式展示 `Thought → Tool Call → Observation → Final Answer` 全链路推理树。
+
+- 代码：`app/agent/`（`tools.py` 6 个安全沙箱工具与预设任务、`runner.py` 多步 ReAct 循环引擎、`store.py` 轨迹持久化、`router.py` SSE 与历史接口）
+- 内置沙箱工具（零 `eval`、带 DNS 解析级 SSRF 私网拦截）：
+  1. `calc_math`：AST 白名单高精度数学计算器
+  2. `datetime_calc`：时区感知的时间查询、日期间隔与偏移推算
+  3. `notelab_blog_search`：NoteLab 博客 RSS 文章检索
+  4. `notelab_public_status`：当前用户 AI Lab 剩余额度与平台公开概览查询
+  5. `text_inspector`：精确字符/中文/UTF-8 字节统计、MD5/SHA256/Base64 指纹与正则提取
+  6. `http_head_probe`：公开网页状态码、真实响应延迟与 `<title>` 摘要探针（自动阻断内网/环回 IP）
+- 数据：SQLite 表 `agent_runs`（按 C 端 `uid` 严格隔离，保存完整 steps 树、工具入参/观测、耗时与 Token 用量，支持一键回放）
 
 ## 简历优化（独立应用）
 
@@ -39,13 +53,14 @@ AI 知识库问答助手 —— 传统开发工程师转型 AI 工程师的分�
 运行时依赖只有 `react` / `react-dom` / `react-router-dom`：Markdown 渲染、SSE 解析、剪贴板复制
 均为自实现轻量工具，不引入 UI 库 / 状态库 / markdown 库。
 
-### 前端路由（HashRouter，三工具独立路由）
+### 前端路由（HashRouter，四工具独立路由）
 
 | 路由 | 工具 | URL 示例 |
 |---|---|---|
-| `/#/chat` | 💬 聊天 | `http://…/ailab/#/chat` |
-| `/#/resume` | 📄 简历优化 | `http://…/ailab/#/resume` |
-| `/#/cmdgen` | 🖥️ 命令获取 | `http://…/ailab/#/cmdgen` |
+| `/#/chat` | 💬 聊天 | `https://haolo.cloud/ailab/#/chat` |
+| `/#/agent` | 🧠 Agent 工作台 | `https://haolo.cloud/ailab/#/agent` |
+| `/#/resume` | 📄 简历优化 | `https://haolo.cloud/ailab/#/resume` |
+| `/#/cmdgen` | 🖥️ 命令获取 | `https://haolo.cloud/ailab/#/cmdgen` |
 | `/`（根） | 重定向到 `/#/chat` | — |
 | 其它未匹配路径 | 重定向到 `/#/chat` | — |
 
@@ -196,3 +211,8 @@ cp .env.example .env                              # 填入 QWEN_API_KEY
 - `GET /api/cmdgen/history`：历史列表 `{items:[{id, query, intent, model, created_at, platform_count}]}`
 - `GET /api/cmdgen/history/{id}`：详情（含 `query` / `intent` / `platforms`）
 - `DELETE /api/cmdgen/history/{id}`：删除记录
+- `GET /api/agent/tools`：可用沙箱工具清单（含 OpenAI JSON Schema）与预设多步演练任务
+- `POST /api/agent/run`：body `{"task", "enabled_tools", "max_steps", "system_prompt"}`，SSE 流式推送 `run_start / step_start / thought / tool_call / tool_result / final_answer / answer_delta / done` 事件并按 `uid` 持久化轨迹
+- `GET /api/agent/history`：当前用户 Agent 历史轨迹列表
+- `GET /api/agent/history/{id}`：单次运行完整推理树详情回放
+- `DELETE /api/agent/history/{id}`：删除运行轨迹

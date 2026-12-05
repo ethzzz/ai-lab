@@ -16,6 +16,7 @@ export interface PaneProps {
 interface Props {
   view: ViewKey
   chat: PaneProps
+  agent: PaneProps
   resume: PaneProps
   cmdgen: PaneProps
 }
@@ -40,11 +41,12 @@ function Pane({ hidden, p }: { hidden: boolean; p: PaneProps }) {
   )
 }
 
-// 左侧栏：三个 agent 的历史 pane，按当前视图显隐（复用同一 Pane + HistoryList）。
-export default function Sidebar({ view, chat, resume, cmdgen }: Props) {
+// 左侧栏：四个视图的历史 pane，按当前视图显隐（复用同一 Pane + HistoryList）。
+export default function Sidebar({ view, chat, agent, resume, cmdgen }: Props) {
   return (
     <aside id="sidebar">
       <Pane hidden={view !== 'chat'} p={chat} />
+      <Pane hidden={view !== 'agent'} p={agent} />
       <Pane hidden={view !== 'resume'} p={resume} />
       <Pane hidden={view !== 'cmdgen'} p={cmdgen} />
     </aside>

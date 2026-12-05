@@ -3,7 +3,7 @@
 > 本文件只写「本仓特有、不知道就会出错」的信息。阶段路线图、完整 API 清单、前端目录树见本仓 `README.md`；全局信息见根 `../AGENTS.md`。
 
 ## 定位
-LLM 应用练习场，三个并列工具：**聊天** `/#/chat`、**简历优化** `/#/resume`、**命令获取** `/#/cmdgen`。
+LLM 应用练习场，四个并列工具：**聊天** `/#/chat`、**Agent 工作台** `/#/agent`（可视化 ReAct 工具调用 + 轨迹回放）、**简历优化** `/#/resume`、**命令获取** `/#/cmdgen`。
 后端 Python FastAPI，前端 React + Vite + TS——**前端是纯静态产物，构建后由 FastAPI 直接挂载，单进程部署**（不引入独立前端服务、不改 nginx）。
 
 | 项 | 值 |
@@ -14,7 +14,7 @@ LLM 应用练习场，三个并列工具：**聊天** `/#/chat`、**简历优化
 | nginx | `location ^~ /ailab/`，**剥离前缀**转发，并挂 SSO 门禁 |
 | 线上入口 | https://haolo.cloud/ailab/ |
 | GitHub | `git@github.com:ethzzz/ai-lab.git`（main） |
-| 数据 | SQLite `/root/ai-lab/data/ai-lab.db`（会话 / 简历 / 命令历史） |
+| 数据 | SQLite `/root/ai-lab/data/ai-lab.db`（会话 / Agent 轨迹 / 简历 / 命令历史） |
 
 ## 启动方式（照抄，别自己拼）
 ```bash
@@ -27,7 +27,7 @@ pm2 start /root/ai-lab/.venv/bin/uvicorn --interpreter /root/ai-lab/.venv/bin/py
 ```bash
 # 本地：改完提交推送 → 服务器：同步 +（改了 frontend 才）构建 + 重启
 git push origin main
-ssh myapp "/root/notelab-java/ops/sync-deploy.sh ai-lab"
+ssh myapp "/root/Notelab/notelab-java/ops/sync-deploy.sh ai-lab"
 ```
 - 脚本按变更路径判断：变更落在 `frontend/` 下才构建前端（`cd frontend && npm install && npm run build` → `../app/static/dist`），否则**只重启**——即"纯后端改动（含访问控制）不需要重新构建前端"这条约定已由脚本自动执行，不用再记。完整行为与参数见根 `AGENTS.md`「开发流程」。
 - **不要在 `/root/ai-lab` 里手改代码**——服务器是只读部署目标；脚本发现工作区脏会直接拒绝执行。

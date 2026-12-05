@@ -1,7 +1,7 @@
 import type { ViewKey } from './api/types'
 
 /**
- * 三个工具的路由表（HashRouter）：URL 形如 /ailab/#/chat、/#/resume、/#/cmdgen。
+ * 四个工具的路由表（HashRouter）：URL 形如 /ailab/#/chat、/#/agent、/#/resume、/#/cmdgen。
  *
  * 为什么用 hash 路由而不是 browser 路由：nginx `location ^~ /ailab/` 只把 `/`
  * 交给 FastAPI 返回 index.html，真实深层路径（如 /ailab/resume）会 404；
@@ -16,6 +16,7 @@ export interface RouteEntry {
 
 export const ROUTES: RouteEntry[] = [
   { view: 'chat', path: '/chat', label: '💬 聊天' },
+  { view: 'agent', path: '/agent', label: '🧠 Agent 工作台' },
   { view: 'resume', path: '/resume', label: '📄 简历优化' },
   { view: 'cmdgen', path: '/cmdgen', label: '🖥️ 命令获取' },
 ]
