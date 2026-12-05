@@ -79,7 +79,7 @@ async def optimize(req: Request):
             )
         except Exception:
             pass  # 记账失败不掩盖业务结果
-    rid = store.create(title, source_name, text, result, get_settings().llm_model)
+    rid = store.create(uid, title, source_name, text, result, get_settings().llm_model)
     return {"id": rid, "summary": result["summary"], "segments": result["segments"]}
 
 
@@ -88,7 +88,9 @@ async def history(req: Request):
     denied = guard(req)
     if denied:
         return denied
-    return {"items": store.list_items()}
+    uid = get_c_user(req)
+    assert uid is not None
+    return {"items": store.list_items(uid)}
 
 
 @router.get("/history/{rid}")
@@ -96,7 +98,9 @@ async def history_detail(req: Request, rid: int):
     denied = guard(req)
     if denied:
         return denied
-    item = store.get(rid)
+    uid = get_c_user(req)
+    assert uid is not None
+    item = store.get(rid, uid)
     if item is None:
         return JSONResponse({"error": "记录不存在"}, status_code=404)
     return item
@@ -107,5 +111,7 @@ async def history_delete(req: Request, rid: int):
     denied = guard(req)
     if denied:
         return denied
-    store.delete(rid)
+    uid = get_c_user(req)
+    assert uid is not None
+    store.delete(rid, uid)
     return {"ok": True}

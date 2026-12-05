@@ -23,6 +23,7 @@ def init_db() -> None:
         conn.execute("""
         CREATE TABLE IF NOT EXISTS cmdgen_history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            uid TEXT NOT NULL DEFAULT '',
             query TEXT NOT NULL DEFAULT '',
             intent TEXT NOT NULL DEFAULT '',
             result_json TEXT NOT NULL DEFAULT '',
@@ -30,29 +31,34 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         );
         """)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(cmdgen_history)").fetchall()}
+        if "uid" not in cols:
+            conn.execute("ALTER TABLE cmdgen_history ADD COLUMN uid TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cmdgen_uid_id ON cmdgen_history(uid, id DESC)")
 
 
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def create(query: str, result: dict, model: str) -> int:
+def create(uid: str, query: str, result: dict, model: str) -> int:
     with _lock, _connect() as conn:
         cur = conn.execute(
-            "INSERT INTO cmdgen_history (query, intent, result_json, model, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (query[:200], str(result.get("intent", ""))[:120],
+            "INSERT INTO cmdgen_history (uid, query, intent, result_json, model, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (uid, query[:200], str(result.get("intent", ""))[:120],
              json.dumps(result, ensure_ascii=False), model, _now()),
         )
         return cur.lastrowid
 
 
-def list_items() -> list[dict]:
-    """历史列表（不含完整结果，附系统条目数）；按新到旧最多 100 条。"""
+def list_items(uid: str) -> list[dict]:
+    """历史列表（仅限当前 uid，不含完整结果，附系统条目数）；按新到旧最多 100 条。"""
     with _lock, _connect() as conn:
         rows = conn.execute(
             "SELECT id, query, intent, model, created_at, result_json "
-            "FROM cmdgen_history ORDER BY id DESC LIMIT 100"
+            "FROM cmdgen_history WHERE uid = ? ORDER BY id DESC LIMIT 100",
+            (uid,),
         ).fetchall()
     items = []
     for r in rows:
@@ -67,12 +73,12 @@ def list_items() -> list[dict]:
     return items
 
 
-def get(rid: int) -> dict | None:
-    """详情：展开 result_json 为 intent + platforms，附原始查询。"""
+def get(rid: int, uid: str) -> dict | None:
+    """详情：展开 result_json 为 intent + platforms，附原始查询（校验归属 uid）。"""
     with _lock, _connect() as conn:
         row = conn.execute(
             "SELECT id, query, intent, result_json, model, created_at "
-            "FROM cmdgen_history WHERE id = ?", (rid,)
+            "FROM cmdgen_history WHERE id = ? AND uid = ?", (rid, uid)
         ).fetchone()
     if row is None:
         return None
@@ -86,6 +92,6 @@ def get(rid: int) -> dict | None:
     return d
 
 
-def delete(rid: int) -> None:
+def delete(rid: int, uid: str) -> None:
     with _lock, _connect() as conn:
-        conn.execute("DELETE FROM cmdgen_history WHERE id = ?", (rid,))
+        conn.execute("DELETE FROM cmdgen_history WHERE id = ? AND uid = ?", (rid, uid))

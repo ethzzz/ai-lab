@@ -48,7 +48,7 @@ ssh myapp "/root/notelab-java/ops/sync-deploy.sh ai-lab"
 - 后端消费该头，**只认 `c:<id>` 前缀**（`app/security.py:get_c_user`）；头缺失 / 为空 / `b:<id>`（B 端管理员）/ 畸形一律返回 **401**（非 403）。该头由 nginx `proxy_set_header` 显式覆盖，客户端伪造无效；uvicorn 又只绑 127.0.0.1，无法绕过。
 - 校验收敛在 `app/security.py:guard` 单点：C 端登录 → 访问码 → 限流，顺序执行。**新增业务路由必须挂这个 guard**。
 - `/api/health` 保持开放（匿名可访问），每日巡检依赖它探活。
-- **数据暂未按用户隔离**：会话 / 简历 / 命令历史仍全体共享，表无 owner 字段。要隔离需先加字段 + 迁移。
+- **数据按 C 端用户 `uid` 严格隔离**（2026-12-05 补齐）：`sessions` / `resume_optimizations` / `cmdgen_history` 均含 `uid` 列（`init_db` 幂等迁移补列），所有读写删均校验 `uid`；历史无主记录（`uid=''`）自动不可见。
 - `ACCESS_CODE` 为空即不校验访问码（服务器已置空，登录态由 nginx SSO 负责）。
 
 ## AI 每日额度（2026-11-06）

@@ -161,7 +161,8 @@ cp .env.example .env                              # 填入 QWEN_API_KEY
   `location ^~ /ailab/` 透传的 `X-Auth-User` 头，仅认 `c:<id>` 前缀（`app/security.py:get_c_user`）；
   头缺失/为空/`b:<id>`（B 端管理员）/畸形一律 **401**（非 403，前端 `apiJson`/`sse` 收到 401 会自动跳
   `/login?next=/ailab/`）。**fail-closed，无任何绕过开关**；该头由 nginx `proxy_set_header` 显式覆盖，
-  客户端伪造无效，且 uvicorn 只绑 127.0.0.1。**数据暂不按用户隔离**（会话/简历/命令历史仍全体共享，表无 owner 字段）。
+  客户端伪造无效，且 uvicorn 只绑 127.0.0.1。会话、简历和命令历史按 C 端用户隔离。
+  启动时为旧表补充归属字段。旧记录保留在数据库中，核实归属后才能分配给对应账号。
 - 校验统一收敛在 `app/security.py:guard`（单点，三处路由共用）：C 端登录 → 访问码 → 限流，顺序执行。
 - 配置 `ACCESS_CODE` 后，`/api/chat`、`/api/models` 需携带正确访问码（否则 401）；聊天页首次打开需输入访问码（存浏览器 localStorage）
 - 每 IP 滑动窗口限流（超限 429）；`/api/health` 保持开放供探活（匿名可访问，每日巡检依赖）；会话接口与简历优化接口同样需访问码

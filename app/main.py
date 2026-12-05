@@ -79,13 +79,16 @@ async def chat(req: Request):
     ]
     full = [{"role": "system", "content": template["system"]}, *messages]
 
-    # 会话落库：先只校验会话存在；用户消息在额度预占成功后再写，避免「额度已满却留下半轮对话」
+    # 会话落库：先只校验会话存在且归属当前用户；用户消息在额度预占成功后再写
     session_id = body.get("session_id")
     last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
     if session_id is not None:
-        if not store.session_exists(int(session_id)):
+        try:
+            session_id = int(session_id)
+        except (TypeError, ValueError, OverflowError):
+            return JSONResponse({"error": "会话 ID 无效"}, status_code=400)
+        if not 0 < session_id <= 2**63 - 1 or not store.session_exists(session_id, uid):
             return JSONResponse({"error": "会话不存在"}, status_code=404)
-        session_id = int(session_id)
 
     # 额度：请求次数在调用前预占；token 在流结束后按 usage 累加。
     try:
@@ -94,8 +97,9 @@ async def chat(req: Request):
         return JSONResponse({"error": str(e)}, status_code=429)
 
     if session_id is not None and last_user:
-        store.add_message(session_id, "user", last_user)
-        store.touch_session(session_id, last_user)
+        if not store.add_message(session_id, uid, "user", last_user):
+            return JSONResponse({"error": "会话不存在"}, status_code=404)
+        store.touch_session(session_id, uid, last_user)
 
     usage: dict = {}
     prompt_text = "\n".join(m["content"] for m in full)
@@ -106,9 +110,9 @@ async def chat(req: Request):
             async for delta in provider.chat_stream(full, usage):
                 answer += delta
                 yield f"data: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
             if session_id is not None and answer.strip():
-                store.add_message(session_id, "assistant", answer)
+                store.add_message(session_id, uid, "assistant", answer)
+            yield "data: [DONE]\n\n"
         except Exception as e:  # 网关/限流等错误以 SSE 事件透出，前端可展示
             yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
         finally:
@@ -136,13 +140,15 @@ async def quota_status(req: Request):
     return quota.status(uid)
 
 
-# ================= 会话持久化 =================
+# ================= 会话持久化（按登录 C 端用户 uid 严格隔离） =================
 @app.get("/api/sessions")
 async def sessions_list(req: Request):
     denied = guard(req)
     if denied:
         return denied
-    return {"items": store.list_sessions()}
+    uid = get_c_user(req)
+    assert uid is not None
+    return {"items": store.list_sessions(uid)}
 
 
 @app.post("/api/sessions")
@@ -150,8 +156,10 @@ async def sessions_create(req: Request):
     denied = guard(req)
     if denied:
         return denied
+    uid = get_c_user(req)
+    assert uid is not None
     body = await req.json() if req.headers.get("content-length") not in (None, "0") else {}
-    return store.create_session((body.get("title") or "").strip()[:30])
+    return store.create_session(uid, (body.get("title") or "").strip()[:30])
 
 
 @app.get("/api/sessions/{sid}/messages")
@@ -159,9 +167,11 @@ async def sessions_messages(req: Request, sid: int):
     denied = guard(req)
     if denied:
         return denied
-    if not store.session_exists(sid):
+    uid = get_c_user(req)
+    assert uid is not None
+    if not store.session_exists(sid, uid):
         return JSONResponse({"error": "会话不存在"}, status_code=404)
-    return {"items": store.get_messages(sid)}
+    return {"items": store.get_messages(sid, uid)}
 
 
 @app.put("/api/sessions/{sid}")
@@ -169,10 +179,11 @@ async def sessions_rename(req: Request, sid: int):
     denied = guard(req)
     if denied:
         return denied
-    if not store.session_exists(sid):
-        return JSONResponse({"error": "会话不存在"}, status_code=404)
+    uid = get_c_user(req)
+    assert uid is not None
     body = await req.json()
-    store.rename_session(sid, (body.get("title") or "").strip()[:30])
+    if not store.rename_session(sid, uid, (body.get("title") or "").strip()[:30]):
+        return JSONResponse({"error": "会话不存在"}, status_code=404)
     return {"ok": True}
 
 
@@ -181,7 +192,9 @@ async def sessions_delete(req: Request, sid: int):
     denied = guard(req)
     if denied:
         return denied
-    store.delete_session(sid)
+    uid = get_c_user(req)
+    assert uid is not None
+    store.delete_session(sid, uid)
     return {"ok": True}
 
 

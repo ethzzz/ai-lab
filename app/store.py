@@ -15,6 +15,12 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl_tail: str) -> None:
+    cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_tail}")
+
+
 def init_db() -> None:
     path = Path(get_settings().db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -22,6 +28,7 @@ def init_db() -> None:
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS sessions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            uid TEXT NOT NULL DEFAULT '',
             title TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -47,70 +54,81 @@ def init_db() -> None:
             PRIMARY KEY (day, uid)
         );
         """)
+        _ensure_column(conn, "sessions", "uid", "TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_uid_updated ON sessions(uid, updated_at DESC)")
 
 
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def create_session(title: str = "") -> dict:
+def create_session(uid: str, title: str = "") -> dict:
     now = _now()
     with _lock, _connect() as conn:
         cur = conn.execute(
-            "INSERT INTO sessions (title, created_at, updated_at) VALUES (?, ?, ?)",
-            (title, now, now),
+            "INSERT INTO sessions (uid, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (uid, title, now, now),
         )
         return {"id": cur.lastrowid, "title": title, "created_at": now, "updated_at": now}
 
 
-def list_sessions() -> list[dict]:
+def list_sessions(uid: str) -> list[dict]:
     with _lock, _connect() as conn:
         rows = conn.execute(
-            "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC LIMIT 100"
+            "SELECT id, title, created_at, updated_at FROM sessions WHERE uid = ? ORDER BY updated_at DESC LIMIT 100",
+            (uid,),
         ).fetchall()
         return [dict(r) for r in rows]
 
 
-def session_exists(sid: int) -> bool:
+def session_exists(sid: int, uid: str) -> bool:
     with _lock, _connect() as conn:
-        return conn.execute("SELECT 1 FROM sessions WHERE id = ?", (sid,)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM sessions WHERE id = ? AND uid = ?", (sid, uid)).fetchone() is not None
 
 
-def rename_session(sid: int, title: str) -> None:
+def rename_session(sid: int, uid: str, title: str) -> bool:
     with _lock, _connect() as conn:
-        conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, sid))
+        cur = conn.execute("UPDATE sessions SET title = ? WHERE id = ? AND uid = ?", (title, sid, uid))
+        return cur.rowcount > 0
 
 
-def delete_session(sid: int) -> None:
+def delete_session(sid: int, uid: str) -> bool:
     with _lock, _connect() as conn:
+        deleted = conn.execute("DELETE FROM sessions WHERE id = ? AND uid = ?", (sid, uid))
+        if not deleted.rowcount:
+            return False
         conn.execute("DELETE FROM messages WHERE session_id = ?", (sid,))
-        conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+        return True
 
 
-def get_messages(sid: int) -> list[dict]:
+def get_messages(sid: int, uid: str) -> list[dict]:
     with _lock, _connect() as conn:
         rows = conn.execute(
-            "SELECT role, content FROM messages WHERE session_id = ? ORDER BY id", (sid,)
+            "SELECT m.role, m.content FROM messages AS m JOIN sessions AS s ON s.id = m.session_id "
+            "WHERE s.id = ? AND s.uid = ? ORDER BY m.id",
+            (sid, uid),
         ).fetchall()
         return [dict(r) for r in rows]
 
 
-def add_message(sid: int, role: str, content: str) -> None:
+def add_message(sid: int, uid: str, role: str, content: str) -> bool:
     with _lock, _connect() as conn:
-        conn.execute(
-            "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-            (sid, role, content, _now()),
+        result = conn.execute(
+            "INSERT INTO messages (session_id, role, content, created_at) "
+            "SELECT id, ?, ?, ? FROM sessions WHERE id = ? AND uid = ?",
+            (role, content, _now(), sid, uid),
         )
+        return result.rowcount > 0
 
 
-def touch_session(sid: int, title_if_empty: str = "") -> None:
+def touch_session(sid: int, uid: str, title_if_empty: str = "") -> None:
     """刷新 updated_at；标题为空时用首条消息截断自动命名。"""
     with _lock, _connect() as conn:
-        conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), sid))
+        conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ? AND uid = ?", (_now(), sid, uid))
         if title_if_empty:
             conn.execute(
-                "UPDATE sessions SET title = ? WHERE id = ? AND title = ''",
-                (title_if_empty[:30], sid),
+                "UPDATE sessions SET title = ? WHERE id = ? AND uid = ? AND title = ''",
+                (title_if_empty[:30], sid, uid),
             )
 
 
