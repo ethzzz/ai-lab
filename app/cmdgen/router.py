@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 import json
 
 from .. import quota
-from ..config import get_settings
+from ..llm.gateway import get_model_alias
 from ..security import get_c_user, guard
 from . import generator, store
 
@@ -57,7 +57,7 @@ async def generate(req: Request):
             )
         except Exception:
             pass  # 记账失败不掩盖业务结果
-    rid = store.create(uid, text, result, get_settings().llm_model)
+    rid = store.create(uid, text, result, get_model_alias())
     return {"id": rid, "intent": result["intent"], "platforms": result["platforms"]}
 
 

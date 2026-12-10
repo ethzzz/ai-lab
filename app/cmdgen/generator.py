@@ -1,14 +1,12 @@
 """命令获取：调用 LLM 把自然语言操作意图翻译成多系统等价命令（结构化 JSON）。
 
-复用聊天用的 QwenProvider（AsyncOpenAI 流式）；此处把流式增量收集完整后再解析，
+复用聊天用的 model-gateway 项目客户端；此处把流式增量收集完整后再解析，
 因为按系统分类的卡片 UI 需要完整结构，后端集中做 JSON 容错最可靠。
-关闭 qwen3 思考链（enable_thinking=False）以规避结构化长输出前的思考超时。
+关闭扩展思考（enable_thinking=False）以规避结构化长输出前的思考超时。
 """
 import json
 
-from ..llm.qwen import QwenProvider
-
-_provider = QwenProvider()
+from ..llm.gateway import get_model_provider
 
 SYSTEM_PROMPT = (
     "你是一名精通多操作系统命令行（Shell）的资深专家。\n"
@@ -39,7 +37,7 @@ async def generate(text: str, usage_out: dict | None = None) -> dict:
         {"role": "user", "content": text},
     ]
     buf = ""
-    async for delta in _provider.chat_stream(messages, usage_out, enable_thinking=False):
+    async for delta in get_model_provider().chat_stream(messages, usage_out, enable_thinking=False):
         buf += delta
     return _parse_result(buf)
 

@@ -7,16 +7,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # Qwen Token Plan（OpenAI 兼容网关；支持 qwen_api_keys 逗号分隔多 key 轮换，兜底单 qwen_api_key）
-    qwen_api_key: str = ""
-    qwen_api_keys: str = ""
-    llm_base_url: str = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
-    llm_model: str = "qwen3.8-max"
-
-    def api_key_list(self) -> list[str]:
-        keys = [key.strip() for key in self.qwen_api_keys.split(",") if key.strip()]
-        fallback = self.qwen_api_key.strip()
-        return list(dict.fromkeys(keys)) or ([fallback] if fallback else [])
+    # 网关入口、项目调用凭据与路由别名（可在 .env 按需切换，如 ai-chat / glm-4.7-flash）
+    model_gateway_base_url: str = ""
+    model_gateway_project_key: str = ""
+    model_gateway_model: str = "ai-chat"
 
     # 每日额度（0 = 不限制）：聊天接口按 C 端用户 + 全站双维度计数
     # 20 次 / 10 万 tokens / 300 次 / 200 万 tokens 是个人站的保守默认值，

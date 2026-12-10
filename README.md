@@ -1,7 +1,7 @@
 # ai-lab
 
 AI 知识库问答助手 —— 传统开发工程师转型 AI 工程师的分阶段练习项目。
-后端 Python（FastAPI），前端 React + Vite + TypeScript，复用阿里云百炼 Token Plan（qwen3.8-max，OpenAI 兼容网关）。
+后端 Python（FastAPI），前端 React + Vite + TypeScript，通过 model-gateway 项目 API 调用模型。
 
 前端为纯静态产物，构建后由 FastAPI 直接挂载，**单进程部署**（不引入独立前端服务、不改 nginx）。
 
@@ -37,7 +37,7 @@ AI 知识库问答助手 —— 传统开发工程师转型 AI 工程师的分�
 - 代码：`app/resume/`（`parser.py` 解析、`optimizer.py` LLM 优化、`store.py` 持久化、`router.py` 接口）
 - 依赖：`python-docx`（docx 段落+表格）、`pypdf`（文字版 pdf 逐页）；pdf 仅支持带文字层的版本，扫描版/加密版会报错
 - 数据：SQLite 表 `resume_optimizations`（`id, title, source_name, raw_text, result_json, model, created_at`）
-- 优化调用关闭 qwen3 思考链（`enable_thinking=false`），避免结构化长输出前长时间思考导致超时
+- 优化调用关闭扩展思考（`enable_thinking=false`），避免结构化长输出前长时间思考导致超时
 
 ## 命令获取（独立应用）
 
@@ -45,7 +45,7 @@ AI 知识库问答助手 —— 传统开发工程师转型 AI 工程师的分�
 
 - 代码：`app/cmdgen/`（`generator.py` LLM 生成、`store.py` 持久化、`router.py` 接口）
 - 数据：SQLite 表 `cmdgen_history`（`id, query, intent, result_json, model, created_at`）
-- 生成调用同样关闭 qwen3 思考链（`enable_thinking=false`），规避结构化输出超时
+- 生成调用同样关闭扩展思考（`enable_thinking=false`），规避结构化输出超时
 
 ## 前端（React + Vite + TypeScript）
 
@@ -152,7 +152,7 @@ pm2 restart ai-lab              # 单进程：uvicorn 同时服务 API 与静态
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt        # Windows: .venv\Scripts\pip
-cp .env.example .env                              # 填入 QWEN_API_KEY
+cp .env.example .env                              # 填入 MODEL_GATEWAY_BASE_URL / MODEL_GATEWAY_PROJECT_KEY
 .venv/bin/uvicorn app.main:app --port 8002
 ```
 
@@ -163,9 +163,9 @@ cp .env.example .env                              # 填入 QWEN_API_KEY
 
 | 变量 | 说明 | 默认值 |
 |---|---|---|
-| `QWEN_API_KEY` | 百炼 Token Plan Key | 无（必填） |
-| `LLM_BASE_URL` | OpenAI 兼容网关 | Token Plan 网关 |
-| `LLM_MODEL` | 模型名 | `qwen3.8-max` |
+| `MODEL_GATEWAY_BASE_URL` | model-gateway 项目 API 地址，路径以 `/v1` 结尾（本机部署建议 `http://127.0.0.1:4178/v1`） | 无 |
+| `MODEL_GATEWAY_PROJECT_KEY` | model-gateway 项目密钥，需获授权访问 `MODEL_GATEWAY_MODEL` 对应路由 | 无 |
+| `MODEL_GATEWAY_MODEL` | model-gateway 路由别名（如 `ai-chat`、`glm-4.7-flash`） | `ai-chat` |
 | `ACCESS_CODE` | 静态访问码（请求头 `X-Access-Code`），为空则不校验 | 空 |
 | `RATE_LIMIT_RPM` | 每 IP 每分钟最多 API 请求数 | 20 |
 | `DB_PATH` | SQLite 数据库文件路径 | `data/ai-lab.db` |

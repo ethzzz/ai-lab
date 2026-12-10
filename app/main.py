@@ -20,8 +20,7 @@ from .agent import store as agent_store
 from .agent.router import router as agent_router
 from .cmdgen import store as cmdgen_store
 from .cmdgen.router import router as cmdgen_router
-from .config import get_settings
-from .llm.qwen import QwenProvider
+from .llm.gateway import get_model_alias, get_model_provider
 from .prompts.templates import TEMPLATES
 from .resume import store as resume_store
 from .resume.router import router as resume_router
@@ -32,7 +31,6 @@ log = logging.getLogger("ai-lab")
 DIST = Path(__file__).parent / "static" / "dist"
 
 app = FastAPI(title="ai-lab")
-provider = QwenProvider()
 store.init_db()
 resume_store.init_db()
 cmdgen_store.init_db()
@@ -58,9 +56,8 @@ async def models(req: Request):
     denied = guard(req)
     if denied:
         return denied
-    s = get_settings()
     return {
-        "model": s.llm_model,
+        "model": get_model_alias(),
         "templates": [{"key": k, "label": v["label"]} for k, v in TEMPLATES.items()],
     }
 
@@ -111,7 +108,7 @@ async def chat(req: Request):
     async def event_stream():
         answer = ""
         try:
-            async for delta in provider.chat_stream(full, usage):
+            async for delta in get_model_provider().chat_stream(full, usage):
                 answer += delta
                 yield f"data: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
             if session_id is not None and answer.strip():

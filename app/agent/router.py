@@ -9,8 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .. import quota
-from ..config import get_settings
-from ..llm.qwen import QwenProvider
+from ..llm.gateway import get_model_alias, get_model_provider
 from ..security import get_c_user, guard
 from . import runner, store
 from .tools import PRESET_TASKS, TOOLS
@@ -20,14 +19,6 @@ log = logging.getLogger("ai-lab.agent")
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 MAX_TASK_LEN = 2000
-_provider: QwenProvider | None = None
-
-
-def _get_provider() -> QwenProvider:
-    global _provider
-    if _provider is None:
-        _provider = QwenProvider()
-    return _provider
 
 
 @router.get("/tools")
@@ -37,7 +28,7 @@ async def list_tools(req: Request):
     if denied:
         return denied
     return {
-        "model": get_settings().llm_model,
+        "model": get_model_alias(),
         "tools": [t.to_public_meta() for t in TOOLS],
         "presets": PRESET_TASKS,
     }
@@ -72,7 +63,7 @@ async def run_agent(req: Request):
         return JSONResponse({"error": str(e)}, status_code=429)
 
     state: dict[str, Any] = {}
-    provider = _get_provider()
+    provider = get_model_provider()
 
     async def event_stream():
         try:
@@ -98,7 +89,7 @@ async def run_agent(req: Request):
                         tool_calls_count=int(state.get("tool_calls_count") or 0),
                         total_ms=int(state.get("total_ms") or 0),
                         usage=state.get("usage", {}),
-                        model=get_settings().llm_model,
+                        model=get_model_alias(),
                     )
                     ev = {**ev, "id": rid}
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
@@ -118,7 +109,7 @@ async def run_agent(req: Request):
                         tool_calls_count=int(state.get("tool_calls_count") or 0),
                         total_ms=int(state.get("total_ms") or 0),
                         usage=state.get("usage", {}),
-                        model=get_settings().llm_model,
+                        model=get_model_alias(),
                     )
                 except Exception:
                     pass

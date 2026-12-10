@@ -39,7 +39,7 @@ class ChatProvider(ABC):
 
     @abstractmethod
     async def chat_stream(
-        self, messages: list[dict], usage_out: dict | None = None
+        self, messages: list[dict], usage_out: dict | None = None, enable_thinking: bool = True
     ) -> AsyncIterator[str]:
         """按序产出增量文本片段（delta）；usage_out 非空时由实现回填 token 用量。"""
         raise NotImplementedError

@@ -1,13 +1,11 @@
 """简历优化：调用 LLM 按模块分段输出结构化 JSON（原文 / 优化后 / 理由）。
 
-复用聊天用的 QwenProvider（AsyncOpenAI 流式）；此处把流式增量收集完整后再解析，
+复用聊天用的 model-gateway 项目客户端；此处把流式增量收集完整后再解析，
 因为并排对比 UI 需要完整结构，后端集中做 JSON 容错最可靠。
 """
 import json
 
-from ..llm.qwen import QwenProvider
-
-_provider = QwenProvider()
+from ..llm.gateway import get_model_provider
 
 SYSTEM_PROMPT = (
     "你是一名资深 HR 与简历教练，擅长把普通简历改写成有竞争力的表达。\n"
@@ -32,7 +30,7 @@ async def optimize(text: str, usage_out: dict | None = None) -> dict:
         {"role": "user", "content": text},
     ]
     buf = ""
-    async for delta in _provider.chat_stream(messages, usage_out, enable_thinking=False):
+    async for delta in get_model_provider().chat_stream(messages, usage_out, enable_thinking=False):
         buf += delta
     return _parse_result(buf)
 

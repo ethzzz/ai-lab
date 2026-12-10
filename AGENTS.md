@@ -59,7 +59,7 @@ ssh myapp "/root/Notelab/notelab-java/ops/sync-deploy.sh ai-lab"
 - 已知边界：token 上限是「调用前检查」，单个超长回复可能让当日用量略超上限一次；不做中途截断。
 
 ## 纪律与禁区
-- `.env` **只存在于服务器**，不入库；`QWEN_API_KEY` 严禁硬编码或提交。
-- LLM 调用统一走 OpenAI 兼容网关（`LLM_BASE_URL` + `LLM_MODEL`，默认 token-plan + `qwen3.8-max`）；`qwen3` 系列生成**结构化长输出时要关思考链**（`enable_thinking=false`），否则会在出结果前长时间思考导致超时。
+- `.env` **只存在于服务器**，不入库；`MODEL_GATEWAY_PROJECT_KEY` 严禁硬编码或提交。
+- 模型调用统一走 `app/llm/gateway.py`。网关地址以 `/v1` 结尾，路由别名由 `MODEL_GATEWAY_MODEL` 指定（默认 `ai-chat`），AI Lab 项目密钥需获授权访问该路由。路由需支持工具调用、SSE 和结构化长输出所用的 `enable_thinking=false`。
 - 不动 `notelab-java` / `notelab-b` / `notelab-c` / `myapp` / 旧 Python 版 `notelab`。
 - 本目录是本地工作副本，**改这里**；服务器 `/root/ai-lab` 是只读部署目标（由 `ops/sync-deploy.sh ai-lab` 从 git 拉取）。别去服务器上改。
