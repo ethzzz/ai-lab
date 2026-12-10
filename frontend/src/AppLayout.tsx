@@ -28,6 +28,7 @@ export default function AppLayout() {
   const [model, setModel] = useState('')
   const [templates, setTemplates] = useState<Template[]>([])
   const [template, setTemplate] = useState('')
+  const [mobileSidebar, setMobileSidebar] = useState(false)
 
   const chat = useChat(template)
   const agent = useAgent()
@@ -76,6 +77,7 @@ export default function AppLayout() {
     deleteTitle: '删除会话',
     activeId: chat.sessionId,
     disabled: chat.busy,
+    searchable: true,
     onOpen: chat.onOpenSession,
     onDelete: chat.onDeleteSession,
     onBatchDelete: chat.onBatchDeleteSessions,
@@ -118,6 +120,7 @@ export default function AppLayout() {
         templates={templates}
         template={template}
         onTemplateChange={setTemplate}
+        onToggleSidebar={() => setMobileSidebar((o) => !o)}
       />
       <div id="layout">
         <Sidebar
@@ -126,9 +129,18 @@ export default function AppLayout() {
           agent={agentPane}
           resume={resumePane}
           cmdgen={cmdgenPane}
+          mobileOpen={mobileSidebar}
+          onCloseMobile={() => setMobileSidebar(false)}
         />
         <div id="main">
-          <ChatView c={chat} hidden={view !== 'chat'} />
+          <ChatView
+            c={chat}
+            hidden={view !== 'chat'}
+            model={model}
+            templates={templates}
+            template={template}
+            onTemplateChange={setTemplate}
+          />
           <AgentView a={agent} hidden={view !== 'agent'} />
           <ResumeView r={resume} hidden={view !== 'resume'} />
           <CmdgenView g={cmdgen} hidden={view !== 'cmdgen'} />

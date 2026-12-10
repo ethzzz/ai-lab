@@ -8,11 +8,13 @@ import { gotoLogin } from '../api/client'
 export async function streamChat(
   body: unknown,
   onDelta: (delta: string) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch('api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   })
   if (res.status === 401) gotoLogin()
   if (!res.ok) {

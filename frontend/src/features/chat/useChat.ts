@@ -30,7 +30,9 @@ export interface UseChatResult {
   fullHint: boolean
   input: string
   setInput: (v: string) => void
-  send: () => void
+  send: (overrideText?: string) => void
+  stop: () => void
+  regenerate: () => void
   inputRef: RefObject<HTMLTextAreaElement | null>
   chatRef: RefObject<HTMLDivElement | null>
   sessions: HistoryItemView[]
@@ -60,6 +62,7 @@ export function useChat(template: string): UseChatResult {
   const sessionRef = useRef<number | null>(null)
   const ctxRef = useRef<ChatMessage[]>([])
   const keyRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   const nextKey = (): number => (keyRef.current += 1)
   const setBusy = (v: boolean): void => {
@@ -83,16 +86,20 @@ export function useChat(template: string): UseChatResult {
     reloadSessions()
   }, [reloadSessions])
 
-  // 每次消息变化后滚到底部（等价原 chatEl.scrollTop = chatEl.scrollHeight）
+  // 每次消息变化后，仅当用户接近底部时自动跟随滚动（避免查看历史时强行拉回）
   useEffect(() => {
     const el = chatRef.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (dist < 160) {
+      el.scrollTop = el.scrollHeight
+    }
   }, [msgs])
 
-  // 输入框清空后恢复初始高度（等价原 inputEl.style.height = "46px"）
+  // 输入框清空后恢复初始高度
   useEffect(() => {
     const el = inputRef.current
-    if (el && input === '') el.style.height = '46px'
+    if (el && input === '') el.style.height = '44px'
   }, [input])
 
   /** 清空对话区（等价原 resetChatArea）。 */
@@ -204,58 +211,121 @@ export function useChat(template: string): UseChatResult {
     }
   }, [])
 
-  /** 发送：SSE 流式增量渲染；失败时丢弃助手气泡、回退上下文并追加错误气泡。 */
-  const send = useCallback(async () => {
-    const content = input.trim()
-    if (!content || busyRef.current) return
-    setBusy(true)
-    setInput('')
+  /** 停止流式生成。 */
+  const stop = useCallback(() => {
+    abortRef.current?.abort()
+  }, [])
 
-    ctxRef.current = [...ctxRef.current, { role: 'user', content }]
-    setMsgs((prev) => [...prev, { key: nextKey(), role: 'user', content }])
+  /** 核心流式请求执行器（供 send 与 regenerate 复用）。 */
+  const runStream = useCallback(
+    async (rollbackUserOnError: boolean) => {
+      const aKey = nextKey()
+      setMsgs((prev) => [...prev, { key: aKey, role: 'assistant', content: '', streaming: true }])
 
-    // 首次发送时自动创建会话，后续消息挂在同一会话下持久化（失败不阻断对话）
-    if (sessionRef.current === null) {
+      const ctrl = new AbortController()
+      abortRef.current = ctrl
+      let answer = ''
+
       try {
-        const s = await createSession()
-        setSession(s.id)
-      } catch {
-        /* 忽略建会话失败 */
+        await streamChat(
+          {
+            messages: ctxRef.current,
+            template: template || 'default',
+            session_id: sessionRef.current,
+          },
+          (delta) => {
+            answer += delta
+            setMsgs((prev) => prev.map((m) => (m.key === aKey ? { ...m, content: answer } : m)))
+          },
+          ctrl.signal,
+        )
+        ctxRef.current = [...ctxRef.current, { role: 'assistant', content: answer }]
+        setMsgs((prev) =>
+          prev.map((m) => (m.key === aKey ? { ...m, content: answer, streaming: false } : m)),
+        )
+        reloadSessions()
+      } catch (e) {
+        const aborted = e instanceof DOMException && e.name === 'AbortError'
+        if (aborted) {
+          if (answer.trim()) {
+            ctxRef.current = [...ctxRef.current, { role: 'assistant', content: answer }]
+            setMsgs((prev) =>
+              prev.map((m) =>
+                m.key === aKey ? { ...m, content: answer + '\n\n*（已停止生成）*', streaming: false } : m,
+              ),
+            )
+          } else {
+            setMsgs((prev) => prev.filter((m) => m.key !== aKey))
+          }
+          reloadSessions()
+        } else {
+          if (rollbackUserOnError) {
+            ctxRef.current = ctxRef.current.slice(0, -1)
+          }
+          const msg = e instanceof Error ? e.message : String(e)
+          setMsgs((prev) => [
+            ...prev.filter((m) => m.key !== aKey),
+            { key: nextKey(), role: 'error', content: '请求失败：' + msg },
+          ])
+        }
+      } finally {
+        abortRef.current = null
+        setBusy(false)
+        inputRef.current?.focus()
       }
-    }
+    },
+    [reloadSessions, template],
+  )
 
-    const aKey = nextKey()
-    setMsgs((prev) => [...prev, { key: aKey, role: 'assistant', content: '', streaming: true }])
+  /** 发送：SSE 流式增量渲染；支持传入快捷提示词直接发送。 */
+  const send = useCallback(
+    async (overrideText?: string) => {
+      const content = (overrideText ?? input).trim()
+      if (!content || busyRef.current) return
+      setBusy(true)
+      if (overrideText === undefined) setInput('')
 
-    let answer = ''
-    try {
-      await streamChat(
-        {
-          messages: ctxRef.current,
-          template: template || 'default',
-          session_id: sessionRef.current,
-        },
-        (delta) => {
-          answer += delta
-          setMsgs((prev) => prev.map((m) => (m.key === aKey ? { ...m, content: answer } : m)))
-        },
-      )
-      ctxRef.current = [...ctxRef.current, { role: 'assistant', content: answer }]
-      setMsgs((prev) =>
-        prev.map((m) => (m.key === aKey ? { ...m, content: answer, streaming: false } : m)),
-      )
-      reloadSessions() // 后端可能已自动生成标题 / 更新排序
-    } catch (e) {
-      ctxRef.current = ctxRef.current.slice(0, -1) // 移除失败的 user 消息，允许重试
-      const msg = e instanceof Error ? e.message : String(e)
-      setMsgs((prev) => [
-        ...prev.filter((m) => m.key !== aKey),
-        { key: nextKey(), role: 'error', content: '请求失败：' + msg },
-      ])
+      ctxRef.current = [...ctxRef.current, { role: 'user', content }]
+      setMsgs((prev) => [...prev, { key: nextKey(), role: 'user', content }])
+
+      // 发送后主动滚到底部
+      requestAnimationFrame(() => {
+        const el = chatRef.current
+        if (el) el.scrollTop = el.scrollHeight
+      })
+
+      if (sessionRef.current === null) {
+        try {
+          const s = await createSession()
+          setSession(s.id)
+        } catch {
+          /* 忽略建会话失败 */
+        }
+      }
+
+      await runStream(true)
+    },
+    [input, runStream],
+  )
+
+  /** 重新生成最后一条 AI 回复。 */
+  const regenerate = useCallback(async () => {
+    if (busyRef.current) return
+    // 找到最后一条 user 上下文
+    while (ctxRef.current.length && ctxRef.current[ctxRef.current.length - 1].role !== 'user') {
+      ctxRef.current = ctxRef.current.slice(0, -1)
     }
-    setBusy(false)
-    inputRef.current?.focus()
-  }, [input, reloadSessions, template])
+    if (!ctxRef.current.length) return
+    setBusy(true)
+    setMsgs((prev) => {
+      const last = prev[prev.length - 1]
+      if (last && (last.role === 'assistant' || last.role === 'error')) {
+        return prev.slice(0, -1)
+      }
+      return prev
+    })
+    await runStream(false)
+  }, [runStream])
 
   return {
     msgs,
@@ -265,6 +335,8 @@ export function useChat(template: string): UseChatResult {
     input,
     setInput,
     send,
+    stop,
+    regenerate,
     inputRef,
     chatRef,
     sessions,

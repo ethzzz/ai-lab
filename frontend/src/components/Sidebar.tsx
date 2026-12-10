@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ViewKey } from '../api/types'
 import type { HistoryItemView } from '../hooks/useHistory'
 import HistoryList from './HistoryList'
@@ -11,6 +11,7 @@ export interface PaneProps {
   deleteTitle?: string
   activeId?: number | null
   disabled?: boolean
+  searchable?: boolean
   onOpen: (id: number) => void
   onDelete: (id: number) => void
   onBatchDelete?: (ids: number[]) => Promise<boolean>
@@ -23,19 +24,29 @@ interface Props {
   agent: PaneProps
   resume: PaneProps
   cmdgen: PaneProps
+  mobileOpen?: boolean
+  onCloseMobile?: () => void
 }
 
-function Pane({ hidden, p }: { hidden: boolean; p: PaneProps }) {
+function Pane({ hidden, p, onAfterAction }: { hidden: boolean; p: PaneProps; onAfterAction?: () => void }) {
   const canBatch = !!p.onBatchDelete
   const [managing, setManaging] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(() => new Set())
   const [working, setWorking] = useState(false)
+  const [query, setQuery] = useState('')
+
+  const visibleItems = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return p.items
+    return p.items.filter((it) => (it.title + ' ' + (it.tooltip || '')).toLowerCase().includes(q))
+  }, [p.items, query])
 
   // 列表变化时自动剔除已不存在的勾选 ID；空列表时退出管理态
   useEffect(() => {
     if (!p.items.length) {
       setManaging(false)
       setSelected(new Set())
+      setQuery('')
       return
     }
     const valid = new Set(p.items.map((it) => it.id))
@@ -50,7 +61,7 @@ function Pane({ hidden, p }: { hidden: boolean; p: PaneProps }) {
     })
   }, [p.items])
 
-  const allSelected = p.items.length > 0 && selected.size === p.items.length
+  const allSelected = visibleItems.length > 0 && visibleItems.every((it) => selected.has(it.id))
 
   const toggleItem = (id: number) => {
     setSelected((prev) => {
@@ -62,15 +73,27 @@ function Pane({ hidden, p }: { hidden: boolean; p: PaneProps }) {
   }
 
   const toggleAll = () => {
-    if (allSelected) setSelected(new Set())
-    else setSelected(new Set(p.items.map((it) => it.id)))
+    if (allSelected) {
+      setSelected((prev) => {
+        const next = new Set(prev)
+        for (const it of visibleItems) next.delete(it.id)
+        return next
+      })
+    } else {
+      setSelected((prev) => {
+        const next = new Set(prev)
+        for (const it of visibleItems) next.add(it.id)
+        return next
+      })
+    }
   }
 
   const invertSelection = () => {
     setSelected((prev) => {
-      const next = new Set<number>()
-      for (const it of p.items) {
-        if (!prev.has(it.id)) next.add(it.id)
+      const next = new Set(prev)
+      for (const it of visibleItems) {
+        if (next.has(it.id)) next.delete(it.id)
+        else next.add(it.id)
       }
       return next
     })
@@ -106,7 +129,14 @@ function Pane({ hidden, p }: { hidden: boolean; p: PaneProps }) {
     <div className="side-pane" hidden={hidden}>
       {!managing ? (
         <div className="side-head">
-          <button className="side-new" onClick={p.onNew} disabled={p.disabled}>
+          <button
+            className="side-new"
+            onClick={() => {
+              p.onNew()
+              onAfterAction?.()
+            }}
+            disabled={p.disabled}
+          >
             {p.newLabel}
           </button>
           {canBatch && (
@@ -135,16 +165,32 @@ function Pane({ hidden, p }: { hidden: boolean; p: PaneProps }) {
         </div>
       )}
 
+      {p.searchable && p.items.length > 0 && (
+        <div className="side-search-wrap">
+          <input
+            type="search"
+            className="side-search"
+            placeholder="搜索历史会话…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="搜索历史会话"
+          />
+        </div>
+      )}
+
       <div className="side-list">
         <HistoryList
-          items={p.items}
+          items={visibleItems}
           activeId={p.activeId}
-          emptyText={p.emptyText}
+          emptyText={query.trim() ? '没有匹配的会话' : p.emptyText}
           deleteTitle={p.deleteTitle}
           selectable={managing}
           selectedIds={selected}
           onToggleSelect={toggleItem}
-          onOpen={p.onOpen}
+          onOpen={(id) => {
+            p.onOpen(id)
+            onAfterAction?.()
+          }}
           onDelete={p.onDelete}
         />
       </div>
@@ -181,13 +227,26 @@ function Pane({ hidden, p }: { hidden: boolean; p: PaneProps }) {
 }
 
 // 左侧栏：四个视图的历史 pane，按当前视图显隐（复用同一 Pane + HistoryList）。
-export default function Sidebar({ view, chat, agent, resume, cmdgen }: Props) {
+export default function Sidebar({
+  view,
+  chat,
+  agent,
+  resume,
+  cmdgen,
+  mobileOpen = false,
+  onCloseMobile,
+}: Props) {
   return (
-    <aside id="sidebar">
-      <Pane hidden={view !== 'chat'} p={chat} />
-      <Pane hidden={view !== 'agent'} p={agent} />
-      <Pane hidden={view !== 'resume'} p={resume} />
-      <Pane hidden={view !== 'cmdgen'} p={cmdgen} />
-    </aside>
+    <>
+      {mobileOpen && (
+        <div className="side-backdrop" onClick={onCloseMobile} aria-hidden="true" />
+      )}
+      <aside id="sidebar" className={mobileOpen ? 'open' : ''}>
+        <Pane hidden={view !== 'chat'} p={chat} onAfterAction={onCloseMobile} />
+        <Pane hidden={view !== 'agent'} p={agent} onAfterAction={onCloseMobile} />
+        <Pane hidden={view !== 'resume'} p={resume} onAfterAction={onCloseMobile} />
+        <Pane hidden={view !== 'cmdgen'} p={cmdgen} onAfterAction={onCloseMobile} />
+      </aside>
+    </>
   )
 }
