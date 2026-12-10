@@ -75,8 +75,11 @@ export default function AppLayout() {
     emptyText: '暂无会话，点上方新建或直接提问',
     deleteTitle: '删除会话',
     activeId: chat.sessionId,
+    disabled: chat.busy,
     onOpen: chat.onOpenSession,
     onDelete: chat.onDeleteSession,
+    onBatchDelete: chat.onBatchDeleteSessions,
+    onBatchExport: chat.onBatchExportSessions,
   }
   const agentPane: PaneProps = {
     newLabel: '＋ 新建推理',

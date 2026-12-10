@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 
 import {
+  batchDeleteSessions,
+  batchExportSessions,
   createSession,
   deleteSession as apiDeleteSession,
   getMessages,
@@ -36,6 +38,8 @@ export interface UseChatResult {
   onNewSession: () => void
   onOpenSession: (id: number) => void
   onDeleteSession: (id: number) => void
+  onBatchDeleteSessions: (ids: number[]) => Promise<boolean>
+  onBatchExportSessions: (ids: number[]) => Promise<boolean>
 }
 
 /**
@@ -142,6 +146,64 @@ export function useChat(template: string): UseChatResult {
     [remove, resetChatArea],
   )
 
+  /** 批量删除选中的会话及其消息。 */
+  const onBatchDeleteSessions = useCallback(
+    async (ids: number[]): Promise<boolean> => {
+      if (busyRef.current || !ids.length) return false
+      if (!window.confirm(`确认删除选中的 ${ids.length} 个会话及其全部消息？此操作不可撤销。`)) {
+        return false
+      }
+      try {
+        await batchDeleteSessions(ids)
+        if (sessionRef.current !== null && ids.includes(sessionRef.current)) {
+          setSession(null)
+          resetChatArea()
+        }
+        await reloadSessions()
+        return true
+      } catch {
+        return false
+      }
+    },
+    [reloadSessions, resetChatArea],
+  )
+
+  /** 批量导出选中的会话为 Markdown 文件。 */
+  const onBatchExportSessions = useCallback(async (ids: number[]): Promise<boolean> => {
+    if (!ids.length) return false
+    try {
+      const res = await batchExportSessions(ids)
+      const items = res.items || []
+      if (!items.length) return false
+      const md = items
+        .map((s) => {
+          const head = `# ${s.title || '新会话'}\n\n- 会话 ID: ${s.id}\n- 创建时间: ${s.created_at}\n- 更新时间: ${s.updated_at}\n`
+          const body = s.messages.length
+            ? s.messages
+                .map((m) => `## ${m.role === 'user' ? '用户' : 'AI 助手'}\n\n${m.content}`)
+                .join('\n\n')
+            : '_（暂无消息）_'
+          return `${head}\n${body}`
+        })
+        .join('\n\n---\n\n')
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const pad = (n: number) => String(n).padStart(2, '0')
+      const d = new Date()
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `ai-lab-sessions-${stamp}.md`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      return true
+    } catch {
+      return false
+    }
+  }, [])
+
   /** 发送：SSE 流式增量渲染；失败时丢弃助手气泡、回退上下文并追加错误气泡。 */
   const send = useCallback(async () => {
     const content = input.trim()
@@ -210,5 +272,7 @@ export function useChat(template: string): UseChatResult {
     onNewSession,
     onOpenSession,
     onDeleteSession,
+    onBatchDeleteSessions,
+    onBatchExportSessions,
   }
 }

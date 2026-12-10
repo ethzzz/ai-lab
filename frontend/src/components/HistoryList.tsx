@@ -5,6 +5,9 @@ interface Props {
   activeId?: number | null
   emptyText: string
   deleteTitle?: string
+  selectable?: boolean
+  selectedIds?: ReadonlySet<number>
+  onToggleSelect?: (id: number) => void
   onOpen: (id: number) => void
   onDelete: (id: number) => void
 }
@@ -15,33 +18,55 @@ export default function HistoryList({
   activeId,
   emptyText,
   deleteTitle = '删除',
+  selectable = false,
+  selectedIds,
+  onToggleSelect,
   onOpen,
   onDelete,
 }: Props) {
   if (!items.length) return <div className="sess-empty">{emptyText}</div>
   return (
     <>
-      {items.map((it) => (
-        <div
-          key={it.id}
-          className={'sess' + (it.id === activeId ? ' active' : '')}
-          onClick={() => onOpen(it.id)}
-        >
-          <span className="sess-title" title={it.tooltip}>
-            {it.title}
-          </span>
-          <button
-            className="sess-del"
-            title={deleteTitle}
-            onClick={(e) => {
-              e.stopPropagation()
-              onDelete(it.id)
-            }}
+      {items.map((it) => {
+        const checked = selectable && !!selectedIds?.has(it.id)
+        const cls =
+          'sess' +
+          (!selectable && it.id === activeId ? ' active' : '') +
+          (checked ? ' selected' : '')
+        return (
+          <div
+            key={it.id}
+            className={cls}
+            onClick={() => (selectable ? onToggleSelect?.(it.id) : onOpen(it.id))}
           >
-            ✕
-          </button>
-        </div>
-      ))}
+            {selectable && (
+              <input
+                type="checkbox"
+                className="sess-check"
+                checked={checked}
+                aria-label={`选择 ${it.title}`}
+                onClick={(e) => e.stopPropagation()}
+                onChange={() => onToggleSelect?.(it.id)}
+              />
+            )}
+            <span className="sess-title" title={it.tooltip}>
+              {it.title}
+            </span>
+            {!selectable && (
+              <button
+                className="sess-del"
+                title={deleteTitle}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDelete(it.id)
+                }}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        )
+      })}
     </>
   )
 }

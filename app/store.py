@@ -101,6 +101,64 @@ def delete_session(sid: int, uid: str) -> bool:
         return True
 
 
+def delete_sessions(sids: list[int], uid: str) -> int:
+    """批量删除属于当前用户的会话及对应消息，返回实际删除的会话数。"""
+    unique_ids = list(dict.fromkeys(sids))
+    if not unique_ids:
+        return 0
+    placeholders = ",".join("?" for _ in unique_ids)
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            f"SELECT id FROM sessions WHERE uid = ? AND id IN ({placeholders})",
+            (uid, *unique_ids),
+        ).fetchall()
+        owned = [int(r["id"]) for r in rows]
+        if not owned:
+            return 0
+        owned_ph = ",".join("?" for _ in owned)
+        conn.execute(f"DELETE FROM messages WHERE session_id IN ({owned_ph})", owned)
+        conn.execute(f"DELETE FROM sessions WHERE uid = ? AND id IN ({owned_ph})", (uid, *owned))
+        return len(owned)
+
+
+def get_sessions_with_messages(sids: list[int], uid: str) -> list[dict]:
+    """按给定会话 ID 批量导出当前用户的会话及其消息列表（按 updated_at 倒序）。"""
+    unique_ids = list(dict.fromkeys(sids))
+    if not unique_ids:
+        return []
+    placeholders = ",".join("?" for _ in unique_ids)
+    with _lock, _connect() as conn:
+        sess_rows = conn.execute(
+            f"SELECT id, title, created_at, updated_at FROM sessions "
+            f"WHERE uid = ? AND id IN ({placeholders}) ORDER BY updated_at DESC",
+            (uid, *unique_ids),
+        ).fetchall()
+        if not sess_rows:
+            return []
+        owned = [int(r["id"]) for r in sess_rows]
+        owned_ph = ",".join("?" for _ in owned)
+        msg_rows = conn.execute(
+            f"SELECT session_id, role, content, created_at FROM messages "
+            f"WHERE session_id IN ({owned_ph}) ORDER BY id",
+            owned,
+        ).fetchall()
+        by_sid: dict[int, list[dict]] = {sid: [] for sid in owned}
+        for m in msg_rows:
+            by_sid[int(m["session_id"])].append(
+                {"role": m["role"], "content": m["content"], "created_at": m["created_at"]}
+            )
+        return [
+            {
+                "id": int(s["id"]),
+                "title": s["title"] or "新会话",
+                "created_at": s["created_at"],
+                "updated_at": s["updated_at"],
+                "messages": by_sid[int(s["id"])],
+            }
+            for s in sess_rows
+        ]
+
+
 def get_messages(sid: int, uid: str) -> list[dict]:
     with _lock, _connect() as conn:
         rows = conn.execute(

@@ -163,6 +163,57 @@ async def sessions_create(req: Request):
     return store.create_session(uid, (body.get("title") or "").strip()[:30])
 
 
+MAX_BATCH_SESSIONS = 200
+
+
+def _parse_session_ids(raw: object) -> list[int] | None:
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_BATCH_SESSIONS:
+        return None
+    out: list[int] = []
+    for item in raw:
+        if isinstance(item, bool):
+            return None
+        try:
+            sid = int(item)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not 0 < sid <= 2**63 - 1:
+            return None
+        out.append(sid)
+    return out
+
+
+@app.post("/api/sessions/batch-delete")
+async def sessions_batch_delete(req: Request):
+    denied = guard(req)
+    if denied:
+        return denied
+    uid = get_c_user(req)
+    if uid is None:
+        return JSONResponse({"error": "需要 C 端账号登录后使用"}, status_code=401)
+    body = await req.json()
+    ids = _parse_session_ids(body.get("ids") if isinstance(body, dict) else None)
+    if ids is None:
+        return JSONResponse({"error": f"请提供 1~{MAX_BATCH_SESSIONS} 个有效的会话 ID"}, status_code=400)
+    deleted = store.delete_sessions(ids, uid)
+    return {"ok": True, "deleted": deleted}
+
+
+@app.post("/api/sessions/batch-export")
+async def sessions_batch_export(req: Request):
+    denied = guard(req)
+    if denied:
+        return denied
+    uid = get_c_user(req)
+    if uid is None:
+        return JSONResponse({"error": "需要 C 端账号登录后使用"}, status_code=401)
+    body = await req.json()
+    ids = _parse_session_ids(body.get("ids") if isinstance(body, dict) else None)
+    if ids is None:
+        return JSONResponse({"error": f"请提供 1~{MAX_BATCH_SESSIONS} 个有效的会话 ID"}, status_code=400)
+    return {"items": store.get_sessions_with_messages(ids, uid)}
+
+
 @app.get("/api/sessions/{sid}/messages")
 async def sessions_messages(req: Request, sid: int):
     denied = guard(req)
