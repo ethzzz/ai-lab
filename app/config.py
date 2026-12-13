@@ -7,10 +7,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # 网关入口、项目调用凭据与路由别名（可在 .env 按需切换，如 ai-chat / glm-4.7-flash）
+    # 网关入口、项目调用凭据、路由别名与请求超时（与网关 GATEWAY_TIMEOUT_MS=300000 对齐）
     model_gateway_base_url: str = ""
     model_gateway_project_key: str = ""
     model_gateway_model: str = "ai-chat"
+    model_gateway_timeout_sec: float = 300.0
 
     # 每日额度（0 = 不限制）：聊天接口按 C 端用户 + 全站双维度计数
     # 20 次 / 10 万 tokens / 300 次 / 200 万 tokens 是个人站的保守默认值，

@@ -15,10 +15,17 @@ DEFAULT_MODEL_ALIAS = "ai-chat"
 class ModelGatewayProvider(ChatProvider):
     name = "model-gateway"
 
-    def __init__(self, base_url: str, project_key: str, model_alias: str = DEFAULT_MODEL_ALIAS) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        project_key: str,
+        model_alias: str = DEFAULT_MODEL_ALIAS,
+        timeout_sec: float = 300.0,
+    ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         self._project_key = project_key.strip()
         self.model = model_alias.strip() or DEFAULT_MODEL_ALIAS
+        self._timeout_sec = timeout_sec if timeout_sec > 0 else 300.0
         self._client: AsyncOpenAI | None = None
 
     def _connection(self) -> AsyncOpenAI:
@@ -37,7 +44,12 @@ class ModelGatewayProvider(ChatProvider):
         if not valid or not self._project_key:
             raise RuntimeError("未配置 model-gateway 项目连接")
         if self._client is None:
-            self._client = AsyncOpenAI(base_url=self._base_url, api_key=self._project_key, max_retries=0)
+            self._client = AsyncOpenAI(
+                base_url=self._base_url,
+                api_key=self._project_key,
+                timeout=self._timeout_sec,
+                max_retries=0,
+            )
         return self._client
 
     async def chat_stream(
@@ -118,4 +130,5 @@ def get_model_provider() -> ModelGatewayProvider:
         settings.model_gateway_base_url,
         settings.model_gateway_project_key,
         settings.model_gateway_model,
+        settings.model_gateway_timeout_sec,
     )
