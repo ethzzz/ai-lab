@@ -204,7 +204,7 @@ export default function StudyView({ s, hidden }: Props) {
                   <div className="st-skeleton">正在检索原文并流式生成讲解…</div>
                 ) : (
                   <div
-                    className="st-answer-md msg-body"
+                    className="st-answer-md msg msg-body"
                     onClick={handleAnswerClick}
                     dangerouslySetInnerHTML={{ __html: renderedAnswer }}
                   />

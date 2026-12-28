@@ -508,7 +508,8 @@ body:not([data-view="chat"]) #modelName {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 10px;
+  min-height: 36px;
+  padding: 7px 10px;
   border-radius: 10px;
   cursor: pointer;
   border: 1px solid transparent;
@@ -555,25 +556,37 @@ body:not([data-view="chat"]) #modelName {
 
 .sess-title {
   flex: 1;
+  min-width: 0;
   font-size: 13px;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .sess-del {
-  display: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  opacity: 0;
+  pointer-events: none;
   background: transparent;
   border: none;
   color: var(--muted);
   cursor: pointer;
   font-size: 12px;
-  padding: 2px 4px;
+  line-height: 1;
   border-radius: 5px;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 
-.sess:hover .sess-del {
-  display: inline-flex;
+.sess:hover .sess-del,
+.sess:focus-within .sess-del {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .sess-del:hover {
