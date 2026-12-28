@@ -25,6 +25,9 @@ from .prompts.templates import TEMPLATES
 from .resume import store as resume_store
 from .resume.router import router as resume_router
 from .security import get_c_user, guard
+from .study import kb_store as study_kb_store
+from .study import store as study_store
+from .study.router import router as study_router
 
 log = logging.getLogger("ai-lab")
 
@@ -35,9 +38,12 @@ store.init_db()
 resume_store.init_db()
 cmdgen_store.init_db()
 agent_store.init_db()
+study_store.init_db()
+study_kb_store.init_db()
 app.include_router(resume_router)
 app.include_router(cmdgen_router)
 app.include_router(agent_router)
+app.include_router(study_router)
 
 
 @app.exception_handler(json.JSONDecodeError)

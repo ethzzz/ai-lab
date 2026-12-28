@@ -16,6 +16,7 @@ export interface RouteEntry {
 
 export const ROUTES: RouteEntry[] = [
   { view: 'chat', path: '/chat', label: '💬 聊天' },
+  { view: 'study', path: '/study', label: '📚 伴学导师' },
   { view: 'agent', path: '/agent', label: '🧠 Agent 工作台' },
   { view: 'resume', path: '/resume', label: '📄 简历优化' },
   { view: 'cmdgen', path: '/cmdgen', label: '🖥️ 命令获取' },

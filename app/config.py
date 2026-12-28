@@ -28,6 +28,17 @@ class Settings(BaseSettings):
     # 持久化：SQLite 数据库文件（相对路径基于进程 cwd）
     db_path: str = "data/ai-lab.db"
 
+    # Study Copilot（伴学导师）配置：
+    # - 知识库索引独立落 study-kb.db，重建博客索引时不锁用户会话/额度库；
+    # - study_embed_model 留空时自动降级为纯 BM25/FTS5，授权 Embedding 别名后零代码开启混合检索。
+    study_kb_db_path: str = "data/study-kb.db"
+    study_blog_posts_dir: str = "/root/blog-src/src/content/posts"
+    study_fast_model: str = "glm-4.7-flash"
+    study_embed_model: str = ""
+    study_embed_base_url: str = ""
+    study_embed_api_key: str = ""
+    notelab_java_base_url: str = "http://127.0.0.1:8001"
+
 
 @lru_cache
 def get_settings() -> Settings:

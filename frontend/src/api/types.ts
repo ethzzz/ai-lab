@@ -1,6 +1,6 @@
 // 后端响应类型定义（与 app/ 各 router/store 的返回结构精确对齐）。
 
-export type ViewKey = 'chat' | 'agent' | 'resume' | 'cmdgen'
+export type ViewKey = 'chat' | 'study' | 'agent' | 'resume' | 'cmdgen'
 
 // ---------- 通用 / 聊天 ----------
 export interface Template { key: string; label: string }
@@ -104,6 +104,114 @@ export interface ResumeDetail {
   id: number; title: string; source_name: string; raw_text: string; model: string
   created_at: string; summary: string; segments: ResumeSegment[]
 }
+
+// ---------- 伴学导师（Study Copilot） ----------
+export interface StudyCategoryStat {
+  name: string
+  count: number
+}
+export interface StudyKbStats {
+  docs_count: number
+  parents_count: number
+  chunks_count: number
+  embedded_chunks: number
+  embed_model: string
+  last_ingested_at: string
+  categories: StudyCategoryStat[]
+}
+export interface StudyPreset {
+  title: string
+  category: string
+  query: string
+}
+export interface StudyStatusResp {
+  model: string
+  fast_model: string
+  retrieval_mode: 'bm25' | 'hybrid'
+  embed_configured: boolean
+  kb: StudyKbStats
+  presets: StudyPreset[]
+}
+export interface StudyHit {
+  ref: number
+  chunk_id: string
+  parent_id: string
+  slug: string
+  title: string
+  category: string
+  heading_path: string
+  anchor: string
+  url: string
+  score: number
+  channel: string
+  snippet: string
+}
+export interface StudyStepRecord {
+  stage: string
+  label: string
+  ms?: number
+  mode?: string
+  grounded?: boolean
+  hits_count?: number
+}
+export interface StudyHistoryItem {
+  id: number
+  query: string
+  category: string
+  retrieval_mode: string
+  grounded: number | boolean
+  status: string
+  ttft_ms: number
+  total_ms: number
+  model: string
+  created_at: string
+}
+export interface StudyRunDetail {
+  id: number
+  query: string
+  category: string
+  retrieval_mode: string
+  grounded: boolean
+  steps: StudyStepRecord[]
+  citations: StudyHit[]
+  answer: string
+  status: string
+  ttft_ms: number
+  total_ms: number
+  usage: AgentUsage
+  model: string
+  created_at: string
+}
+export type StudySseEvent =
+  | { type: 'run_started'; run_id: string; model: string }
+  | {
+      type: 'step_status'
+      stage: string
+      label: string
+      ms?: number
+      mode?: string
+      grounded?: boolean
+      hits_count?: number
+    }
+  | {
+      type: 'retrieval'
+      mode: string
+      grounded: boolean
+      ms: number
+      hits: StudyHit[]
+    }
+  | { type: 'token'; delta: string }
+  | {
+      type: 'done'
+      id?: number
+      run_id: string
+      grounded: boolean
+      retrieval_mode: string
+      ttft_ms: number
+      total_ms: number
+      usage?: AgentUsage
+    }
+  | { type: 'error'; code?: string; message?: string; error?: string; retryable?: boolean }
 
 // ---------- 命令获取 ----------
 export interface CmdParam { flag: string; desc: string }

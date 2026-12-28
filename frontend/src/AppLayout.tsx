@@ -14,6 +14,8 @@ import CmdgenView from './features/cmdgen/CmdgenView'
 import { useCmdgen } from './features/cmdgen/useCmdgen'
 import ResumeView from './features/resume/ResumeView'
 import { useResume } from './features/resume/useResume'
+import StudyView from './features/study/StudyView'
+import { useStudy } from './features/study/useStudy'
 import { viewFromPath } from './routes'
 
 /**
@@ -31,6 +33,7 @@ export default function AppLayout() {
   const [mobileSidebar, setMobileSidebar] = useState(false)
 
   const chat = useChat(template)
+  const study = useStudy()
   const agent = useAgent()
   const resume = useResume()
   const cmdgen = useCmdgen()
@@ -54,6 +57,8 @@ export default function AppLayout() {
   }, [])
 
   const lastViewRef = useRef<ViewKey | null>(null)
+  const studyEnsureLoaded = study.ensureLoaded
+  const studyReload = study.reloadHistory
   const agentEnsureTools = agent.ensureToolsLoaded
   const agentReload = agent.reloadHistory
   const resumeReload = resume.reloadHistory
@@ -61,13 +66,25 @@ export default function AppLayout() {
   useEffect(() => {
     if (lastViewRef.current === view) return
     lastViewRef.current = view
+    if (view === 'study') {
+      void studyEnsureLoaded()
+      void studyReload()
+    }
     if (view === 'agent') {
       void agentEnsureTools()
       void agentReload()
     }
     if (view === 'resume') void resumeReload()
     if (view === 'cmdgen') void cmdgenReload()
-  }, [view, agentEnsureTools, agentReload, resumeReload, cmdgenReload])
+  }, [
+    view,
+    studyEnsureLoaded,
+    studyReload,
+    agentEnsureTools,
+    agentReload,
+    resumeReload,
+    cmdgenReload,
+  ])
 
   const chatPane: PaneProps = {
     newLabel: '＋ 新建会话',
@@ -82,6 +99,18 @@ export default function AppLayout() {
     onDelete: chat.onDeleteSession,
     onBatchDelete: chat.onBatchDeleteSessions,
     onBatchExport: chat.onBatchExportSessions,
+  }
+  const studyPane: PaneProps = {
+    newLabel: '＋ 新建伴学提问',
+    onNew: study.onNew,
+    items: study.history,
+    emptyText: '暂无伴学记录，点右侧示例或直接提问',
+    deleteTitle: '删除记录',
+    activeId: study.activeId,
+    disabled: study.phase === 'running',
+    searchable: true,
+    onOpen: study.onOpenHistory,
+    onDelete: study.onDeleteHistory,
   }
   const agentPane: PaneProps = {
     newLabel: '＋ 新建推理',
@@ -126,6 +155,7 @@ export default function AppLayout() {
         <Sidebar
           view={view}
           chat={chatPane}
+          study={studyPane}
           agent={agentPane}
           resume={resumePane}
           cmdgen={cmdgenPane}
@@ -141,6 +171,7 @@ export default function AppLayout() {
             template={template}
             onTemplateChange={setTemplate}
           />
+          <StudyView s={study} hidden={view !== 'study'} />
           <AgentView a={agent} hidden={view !== 'agent'} />
           <ResumeView r={resume} hidden={view !== 'resume'} />
           <CmdgenView g={cmdgen} hidden={view !== 'cmdgen'} />

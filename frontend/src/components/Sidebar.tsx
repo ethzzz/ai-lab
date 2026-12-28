@@ -21,6 +21,7 @@ export interface PaneProps {
 interface Props {
   view: ViewKey
   chat: PaneProps
+  study: PaneProps
   agent: PaneProps
   resume: PaneProps
   cmdgen: PaneProps
@@ -230,6 +231,7 @@ function Pane({ hidden, p, onAfterAction }: { hidden: boolean; p: PaneProps; onA
 export default function Sidebar({
   view,
   chat,
+  study,
   agent,
   resume,
   cmdgen,
@@ -243,6 +245,7 @@ export default function Sidebar({
       )}
       <aside id="sidebar" className={mobileOpen ? 'open' : ''}>
         <Pane hidden={view !== 'chat'} p={chat} onAfterAction={onCloseMobile} />
+        <Pane hidden={view !== 'study'} p={study} onAfterAction={onCloseMobile} />
         <Pane hidden={view !== 'agent'} p={agent} onAfterAction={onCloseMobile} />
         <Pane hidden={view !== 'resume'} p={resume} onAfterAction={onCloseMobile} />
         <Pane hidden={view !== 'cmdgen'} p={cmdgen} onAfterAction={onCloseMobile} />
