@@ -1,6 +1,7 @@
 # ai-lab —— AI 试验场（FastAPI + Vite）
 
 > 本文件只写「本仓特有、不知道就会出错」的信息。阶段路线图、完整 API 清单、前端目录树见本仓 `README.md`；全局信息见根 `../AGENTS.md`。
+> 🎨 **统一 UI 与高级布局规范**：修改 `frontend/` 布局、组件样式或深浅色主题前，必读工作区统一 Skill `../notelab-c/.agents/skills/haolo-ui-layout/SKILL.md`（共享 `notelab_c_theme`，对外品牌 **Haolo Space**）。
 
 ## 定位
 LLM 应用练习场，四个并列工具：**聊天** `/#/chat`、**Agent 工作台** `/#/agent`（可视化 ReAct 工具调用 + 轨迹回放）、**简历优化** `/#/resume`、**命令获取** `/#/cmdgen`。
