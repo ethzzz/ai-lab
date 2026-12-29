@@ -79,7 +79,7 @@ function MessageBubble({ m, model, isLast, busy, onRegenerate }: Props) {
       </div>
       <div className="msg-col assistant">
         <div className="msg-meta">
-          <span className="msg-sender">{isError ? '系统提示' : 'NoteLab AI'}</span>
+          <span className="msg-sender">{isError ? '系统提示' : 'Haolo AI'}</span>
           {!isError && model && <span className="msg-model-tag">{model}</span>}
           {m.streaming && <span className="msg-streaming-tag">生成中…</span>}
         </div>

@@ -45,7 +45,7 @@ export default function ChatInput({
         <textarea
           id="input"
           ref={inputRef}
-          placeholder="给 NoteLab AI 发消息…（Enter 发送，Shift+Enter 换行）"
+          placeholder="给 Haolo AI 发消息…（Enter 发送，Shift+Enter 换行）"
           rows={1}
           value={value}
           onChange={(e) => {
@@ -101,7 +101,7 @@ export default function ChatInput({
           </div>
         </div>
       </div>
-      <p className="composer-footnote">由 NoteLab Model Gateway 统一调度 · AI 回复仅供参考，重要结论请核验</p>
+      <p className="composer-footnote">由 Haolo Model Gateway 统一调度 · AI 回复仅供参考，重要结论请核验</p>
     </footer>
   )
 }

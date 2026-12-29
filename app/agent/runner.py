@@ -11,7 +11,7 @@ from ..llm.provider import ChatProvider
 from .tools import TOOL_MAP, TOOLS
 
 DEFAULT_SYSTEM_PROMPT = (
-    "你是 NoteLab 智能工程助手（ReAct Agent）。请遵循以下准则完成复杂任务：\n"
+    "你是 Haolo Space 智能工程助手（ReAct Agent）。请遵循以下准则完成复杂任务：\n"
     "1. 当任务涉及事实查询、算术计算、时间推算、字数/哈希统计或网页探测时，优先调用可用工具获取精确结果，禁止凭猜测编造数据；\n"
     "2. 每次发起工具调用时，请先在 content 中用 1~2 句简练中文写出你当前的分析思路与下一步计划（Thought）；\n"
     "3. 如果工具返回错误提示，请根据错误原因修正参数重试或换用其他方式；\n"

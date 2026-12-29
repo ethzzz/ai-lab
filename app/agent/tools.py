@@ -425,7 +425,7 @@ TOOLS: list[AgentTool] = [
         name="notelab_blog_search",
         label="📚 博客检索",
         category="notelab",
-        description="检索 NoteLab 站内技术博客文章列表（支持按关键词搜索或拉取最新发表的文章标题、链接、摘要与发布时间）。",
+        description="检索 Haolo Space 站内技术博客文章列表（支持按关键词搜索或拉取最新发表的文章标题、链接、摘要与发布时间）。",
         parameters={
             "type": "object",
             "properties": {
@@ -439,7 +439,7 @@ TOOLS: list[AgentTool] = [
         name="notelab_public_status",
         label="🛰️ 站点与额度",
         category="notelab",
-        description="查询当前用户在 AI Lab 的今日剩余对话/Token 额度、NoteLab 开放的编程语言学习轨道与游戏中心访问状态。",
+        description="查询当前用户在 AI Lab 的今日剩余对话/Token 额度、Haolo Space 开放的编程语言学习轨道与游戏中心访问状态。",
         parameters={
             "type": "object",
             "properties": {
@@ -489,7 +489,7 @@ TOOL_MAP: dict[str, AgentTool] = {t.name: t for t in TOOLS}
 PRESET_TASKS: list[dict[str, str]] = [
     {
         "title": "📚 博客盘点 + 字数指纹 + 日期推算",
-        "prompt": "帮我检索 NoteLab 博客最新发布的 3 篇文章，挑出最新那一篇统计标题的精确字符数与 SHA256 指纹，并结合当前北京时间算一下它的发布日期距今天过去了多少天。",
+        "prompt": "帮我检索 Haolo Space 博客最新发布的 3 篇文章，挑出最新那一篇统计标题的精确字符数与 SHA256 指纹，并结合当前北京时间算一下它的发布日期距今天过去了多少天。",
     },
     {
         "title": "🛰️ 额度核算 + 模型调用成本测算",
@@ -501,6 +501,6 @@ PRESET_TASKS: list[dict[str, str]] = [
     },
     {
         "title": "🔍 工程排期 + 正则抽取演练",
-        "prompt": "提取这段配置日志里的所有版本号与端口号：`service=notelab-java:8001 ver=3.4.5, web=notelab-c:3010 ver=16.2.12, ai=ai-lab:8002 ver=0.4.0`；同时从今天起往后推算 45 天是哪一天、星期几，作为下一阶段里程碑截止日。",
+        "prompt": "提取这段配置日志里的所有版本号与端口号：`service=gateway-api:8001 ver=3.4.5, web=portal-core:3010 ver=16.2.12, ai=ai-lab:8002 ver=0.4.0`；同时从今天起往后推算 45 天是哪一天、星期几，作为下一阶段里程碑截止日。",
     },
 ]

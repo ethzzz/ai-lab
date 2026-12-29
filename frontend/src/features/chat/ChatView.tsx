@@ -84,7 +84,7 @@ export default function ChatView({
               </div>
               <div className="welcome-pill">
                 <span className="status-dot" aria-hidden="true" />
-                NoteLab Model Gateway · {model || 'ai-chat'}
+                Haolo Model Gateway · {model || 'ai-chat'}
               </div>
               <h1 className="welcome-title">你好，今天想探索什么？</h1>
               <p className="welcome-sub">

@@ -109,7 +109,7 @@ async def run_study_qa(req: Request):
             yield sse({"type": "run_started", "run_id": run_uuid, "model": model_alias})
 
             # 1) 知识库检索（BM25 / Hybrid）
-            yield sse({"type": "step_status", "stage": "retrieve", "label": "正在检索 NoteLab 博客知识库…"})
+            yield sse({"type": "step_status", "stage": "retrieve", "label": "正在检索 Haolo Space 博客知识库…"})
             ret = await retrieve_async(query, category=category, top_k=top_k)
             retrieval_mode = ret.mode
             grounded = ret.grounded
@@ -143,7 +143,7 @@ async def run_study_qa(req: Request):
             # 2) 无高相关证据时直接确定性拒答（0 LLM 幻觉风险，极速响应）
             if not ret.grounded:
                 refusal = (
-                    "当前 **NoteLab 博客知识库** 中未检索到与该问题直接相关的技术文章，无法基于原文作答。\n\n"
+                    "当前 **Haolo Space 博客知识库** 中未检索到与该问题直接相关的技术文章，无法基于原文作答。\n\n"
                     "- 如果你在排查特定技术问题，建议补充更明确的技术关键词（如 `Java 21 虚拟线程`、`pgvector`、`LangGraph`、`Redis 分布式锁`）；\n"
                     "- 或者在上方将「知识领域」切回 **全部路线** 后重试。"
                 )

@@ -51,12 +51,12 @@ export default function Header({ view, model, onToggleSidebar }: Props) {
             ☰
           </button>
         )}
-        <a className="home-btn" href="/" title="返回 NoteLab 主页">
+        <a className="home-btn" href="/" title="返回 Haolo Space 主页">
           ← 主页
         </a>
         <div className="hdr-brand">
           <span className="hdr-mark" aria-hidden="true">
-            E
+            H
           </span>
           <span className="title">AI Lab</span>
         </div>

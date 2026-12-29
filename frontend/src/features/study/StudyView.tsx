@@ -82,7 +82,7 @@ export default function StudyView({ s, hidden }: Props) {
       <div className="st-toolbar">
         <div className="st-toolbar-row">
           <span className="st-kb-badge" title="知识库独立落在 study-kb.db，与用户会话库物理隔离">
-            📚 NoteLab 知识库：
+            📚 Haolo Space 知识库：
             {kb ? (
               <b>
                 {kb.docs_count} 篇 · {kb.chunks_count} 切片
@@ -134,7 +134,7 @@ export default function StudyView({ s, hidden }: Props) {
           {s.phase === 'idle' && !s.activeQuery ? (
             <div className="st-empty">
               <div className="st-empty-icon">🧭</div>
-              <h2>NoteLab AI 伴学导师（M1 · 生产级 RAG 闭环）</h2>
+              <h2>Haolo AI 伴学导师（M1 · 生产级 RAG 闭环）</h2>
               <p>
                 直接检索你博客里的 <b>543 篇系统教材</b>，基于父子块原文作答并附带可点击来源引用
                 <code>[1]</code>；超出知识库范围的问题会主动拒答，绝不硬编。
