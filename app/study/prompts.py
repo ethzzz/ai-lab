@@ -19,19 +19,19 @@ STUDY_SYSTEM_PROMPT = """你是 NoteLab 技术伴学导师（Study Copilot），
 
 STARTER_PRESETS: list[dict[str, str]] = [
     {
-        "title": "Java 21 虚拟线程 Pinning",
+        "title": "提炼知识存速查卡（HITL 审批）",
         "category": "Java学习路线",
-        "query": "Java 21 虚拟线程为什么会发生 Pinning？生产环境怎么排查和规避？",
+        "query": "帮我总结 Java 21 虚拟线程 Pinning 的排查参数和锁替换要点，并生成 2 张速查卡待我确认后写入速查卡库。",
     },
     {
-        "title": "Prompt Caching 缓存失效",
+        "title": "随堂自测（出 3 道单选题）",
         "category": "Agent全栈学习路线",
-        "query": "Agent 多轮循环中为什么 Prompt Caching 命中率会突然归零？上下文应该怎么分层布局？",
+        "query": "围绕生产级 RAG 的混合检索 RRF 和多租户 ACL 前置过滤，出 3 道随堂测验题考考我。",
     },
     {
-        "title": "生产级 RAG 混合检索与权限",
-        "category": "Agent全栈学习路线",
-        "query": "生产级 RAG 为什么要做 BM25 + 向量 RRF 融合，多租户 ACL 为什么必须前置过滤？",
+        "title": "结合学习进度规划下一步",
+        "category": "all",
+        "query": "读取我当前的 NoteLab 学习进度，看看我正在学什么、还有哪些薄弱环节，并给我下一步学习建议。",
     },
     {
         "title": "边界拒答测试（库外问题）",

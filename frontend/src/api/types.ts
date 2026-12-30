@@ -162,11 +162,49 @@ export interface StudyEvalLatestResp {
   } | null
 }
 export type StudyRerankMode = 'heuristic' | 'llm'
+export interface StudyToolCall {
+  call_id: string
+  name: string
+  risk?: 'READ_ONLY' | 'WRITE_CONFIRM'
+  args?: Record<string, unknown>
+  ok?: boolean
+  rejected?: boolean
+  deduplicated?: boolean
+  summary?: string
+  ms?: number
+  result?: Record<string, unknown>
+}
+export interface StudyQuizCard {
+  question: string
+  options: string[]
+  answer_index: number
+  explanation: string
+  source_title?: string
+  source_url?: string
+}
+export interface StudyFlashcardDraft {
+  title: string
+  question: string
+  answer: string
+  body?: string
+  tags: string[]
+  source_url?: string
+}
+export interface StudyPendingApproval {
+  run_id: string
+  version: number
+  action_type: string
+  tool_name?: string
+  call_id?: string
+  idempotency_key: string
+  items: StudyFlashcardDraft[]
+}
 export interface StudyStatusResp {
   model: string
   fast_model: string
   retrieval_mode: 'bm25' | 'multi_rrf' | 'hybrid'
   rerank_mode?: StudyRerankMode | string
+  agent_enabled?: boolean
   embed_configured: boolean
   kb: StudyKbStats
   eval_summary?: StudyEvalSummary | null
@@ -196,11 +234,13 @@ export interface StudyStepRecord {
 }
 export interface StudyHistoryItem {
   id: number
+  run_uuid?: string
   query: string
   category: string
   retrieval_mode: string
   grounded: number | boolean
   status: string
+  version?: number
   ttft_ms: number
   total_ms: number
   model: string
@@ -208,14 +248,20 @@ export interface StudyHistoryItem {
 }
 export interface StudyRunDetail {
   id: number
+  run_uuid?: string
+  thread_id?: string
   query: string
   category: string
   retrieval_mode: string
   grounded: boolean
   steps: StudyStepRecord[]
   citations: StudyHit[]
+  tool_calls?: StudyToolCall[]
+  quizzes?: StudyQuizCard[]
+  pending_approval?: StudyPendingApproval | null
   answer: string
   status: string
+  version?: number
   ttft_ms: number
   total_ms: number
   usage: AgentUsage
@@ -223,7 +269,7 @@ export interface StudyRunDetail {
   created_at: string
 }
 export type StudySseEvent =
-  | { type: 'run_started'; run_id: string; model: string }
+  | { type: 'run_started'; run_id: string; model: string; mode?: string }
   | {
       type: 'step_status'
       stage: string
@@ -242,11 +288,32 @@ export type StudySseEvent =
       ms: number
       hits: StudyHit[]
     }
+  | {
+      type: 'tool_call'
+      call_id: string
+      name: string
+      risk?: 'READ_ONLY' | 'WRITE_CONFIRM'
+      args?: Record<string, unknown>
+    }
+  | {
+      type: 'tool_result'
+      call_id: string
+      name: string
+      ok: boolean
+      rejected?: boolean
+      deduplicated?: boolean
+      summary: string
+      ms?: number
+      result?: Record<string, unknown>
+    }
+  | { type: 'quiz_cards'; quizzes: StudyQuizCard[] }
+  | ({ type: 'approval_required' } & StudyPendingApproval)
   | { type: 'token'; delta: string }
   | {
       type: 'done'
       id?: number
       run_id: string
+      status?: string
       grounded: boolean
       retrieval_mode: string
       rerank_mode?: string

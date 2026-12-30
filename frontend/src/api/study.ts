@@ -3,6 +3,7 @@ import { apiJson, gotoLogin } from './client'
 import type {
   ChatMessage,
   StudyEvalLatestResp,
+  StudyFlashcardDraft,
   StudyHistoryItem,
   StudyRerankMode,
   StudyRunDetail,
@@ -36,15 +37,24 @@ export interface RunStudyPayload {
   top_k?: number
   history?: ChatMessage[]
   rerank_mode?: StudyRerankMode
+  agent_mode?: boolean
 }
 
-/** 发起标准化 SSE 伴学问答流，逐帧回调结构化事件。 */
-export async function streamStudyRun(
-  body: RunStudyPayload,
+export interface ResumeStudyPayload {
+  decision: 'approve' | 'edit_and_approve' | 'reject'
+  edited_cards?: StudyFlashcardDraft[]
+  reason?: string
+  version: number
+  idempotency_key: string
+}
+
+async function _consumeStudySse(
+  url: string,
+  body: unknown,
   onEvent: (ev: StudySseEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch('api/study/runs', {
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -84,4 +94,23 @@ export async function streamStudyRun(
       onEvent(ev)
     }
   }
+}
+
+/** 发起标准化 SSE 伴学问答流，逐帧回调结构化事件。 */
+export function streamStudyRun(
+  body: RunStudyPayload,
+  onEvent: (ev: StudySseEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return _consumeStudySse('api/study/runs', body, onEvent, signal)
+}
+
+/** 提交 HITL 人工审批决定，从 SQLite Checkpoint 原地恢复执行。 */
+export function streamStudyResume(
+  runId: string,
+  body: ResumeStudyPayload,
+  onEvent: (ev: StudySseEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return _consumeStudySse(`api/study/runs/${encodeURIComponent(runId)}/resume`, body, onEvent, signal)
 }

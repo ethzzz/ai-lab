@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 
+import type { StudyFlashcardDraft, StudyPendingApproval, StudyQuizCard } from '../../api/types'
 import { copyText } from '../../lib/copy'
 import { renderMd } from '../../lib/markdown'
 import type { StudyTurn, UseStudyResult } from './useStudy'
@@ -34,7 +35,224 @@ const STAGE_LABELS: Record<string, string> = {
   rewrite: '改写',
   retrieve: '检索',
   rerank: '精排',
+  agent: '编排',
+  approval: '审批',
   generate: '生成',
+}
+
+function stageLabelOf(stage: string): string {
+  if (STAGE_LABELS[stage]) return STAGE_LABELS[stage]
+  if (stage.startsWith('agent_')) return '推理'
+  if (stage.startsWith('tool_')) return '工具'
+  return stage
+}
+
+function QuizCardsBlock({ quizzes }: { quizzes: StudyQuizCard[] }) {
+  const [selected, setSelected] = useState<Record<number, number>>({})
+  if (!quizzes.length) return null
+  return (
+    <div className="st-quiz-wrap" onClick={(e) => e.stopPropagation()}>
+      <div className="st-quiz-head">📝 随堂自测卡（点击选项核对解析）</div>
+      <div className="st-quiz-list">
+        {quizzes.map((qz, qIdx) => {
+          const picked = selected[qIdx]
+          const answered = picked !== undefined
+          const isRight = picked === qz.answer_index
+          return (
+            <div key={qIdx} className="st-quiz-card">
+              <div className="st-quiz-q">
+                {qIdx + 1}. {qz.question}
+              </div>
+              <div className="st-quiz-opts">
+                {qz.options.map((opt, oIdx) => {
+                  const letter = String.fromCharCode(65 + oIdx)
+                  let cls = 'st-quiz-opt'
+                  if (answered) {
+                    if (oIdx === qz.answer_index) cls += ' is-correct'
+                    else if (oIdx === picked) cls += ' is-wrong'
+                  }
+                  return (
+                    <button
+                      key={oIdx}
+                      type="button"
+                      className={cls}
+                      onClick={() => setSelected((prev) => ({ ...prev, [qIdx]: oIdx }))}
+                    >
+                      <span className="st-quiz-letter">{letter}</span>
+                      <span>{opt}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              {answered && (
+                <div className={`st-quiz-exp ${isRight ? 'ok' : 'bad'}`}>
+                  <div>
+                    <b>{isRight ? '✅ 回答正确' : `❌ 正确答案：${String.fromCharCode(65 + qz.answer_index)}`}</b>
+                    {' — '}
+                    {qz.explanation}
+                  </div>
+                  {qz.source_url && (
+                    <a
+                      className="st-cite-link"
+                      href={qz.source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      来源：{qz.source_title || '查看原文'} ↗
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+interface EditableCard extends StudyFlashcardDraft {
+  checked: boolean
+  tagsText: string
+}
+
+function ApprovalFlashcardsCard({
+  approval,
+  resuming,
+  onSubmit,
+}: {
+  approval: StudyPendingApproval
+  resuming: boolean
+  onSubmit: (
+    decision: 'approve' | 'edit_and_approve' | 'reject',
+    editedCards?: StudyFlashcardDraft[],
+    reason?: string,
+  ) => void
+}) {
+  const [cards, setCards] = useState<EditableCard[]>(() =>
+    (approval.items || []).map((c) => ({
+      ...c,
+      checked: true,
+      tagsText: (c.tags || []).join(', '),
+    })),
+  )
+  const [edited, setEdited] = useState(false)
+
+  useEffect(() => {
+    setCards(
+      (approval.items || []).map((c) => ({
+        ...c,
+        checked: true,
+        tagsText: (c.tags || []).join(', '),
+      })),
+    )
+    setEdited(false)
+  }, [approval.idempotency_key, approval.items])
+
+  const checkedCards = cards.filter((c) => c.checked && c.title.trim())
+
+  const updateCard = (idx: number, patch: Partial<EditableCard>) => {
+    setEdited(true)
+    setCards((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)))
+  }
+
+  const handleApprove = () => {
+    if (!checkedCards.length || resuming) return
+    const payload: StudyFlashcardDraft[] = checkedCards.map((c) => ({
+      title: c.title.trim(),
+      question: c.question.trim() || c.title.trim(),
+      answer: c.answer.trim(),
+      tags: c.tagsText
+        .split(/[,，\s]+/)
+        .map((t) => t.trim())
+        .filter(Boolean),
+      source_url: c.source_url,
+    }))
+    onSubmit(edited ? 'edit_and_approve' : 'approve', payload)
+  }
+
+  return (
+    <div className="st-hitl-card" onClick={(e) => e.stopPropagation()}>
+      <div className="st-hitl-head">
+        <span>⏸️ HITL 人工审批 · 写入 NoteLab SM-2 速查卡（Checkpoint 已落盘）</span>
+        <span className="st-hitl-ver">v{approval.version}</span>
+      </div>
+      <div className="st-hitl-desc">
+        勾选并按需修改下方闪卡内容。批准后将严格执行 <b>pull → LWW + 墓碑合并 → push</b>，同步更新云端与本机{' '}
+        <code>notelab.memory.v1</code>，绝不覆盖已有摘录、闪卡、片段与习惯。
+      </div>
+      <div className="st-hitl-list">
+        {cards.map((c, idx) => (
+          <div key={idx} className={`st-hitl-item ${c.checked ? '' : 'is-unchecked'}`}>
+            <div className="st-hitl-row-top">
+              <label className="st-hitl-check">
+                <input
+                  type="checkbox"
+                  checked={c.checked}
+                  disabled={resuming}
+                  onChange={(e) => updateCard(idx, { checked: e.target.checked })}
+                />
+                <span>卡片 #{idx + 1}</span>
+              </label>
+              <input
+                className="st-hitl-input st-hitl-title-input"
+                value={c.title}
+                disabled={resuming || !c.checked}
+                placeholder="卡片标题（逻辑去重键）"
+                onChange={(e) => updateCard(idx, { title: e.target.value })}
+              />
+            </div>
+            <label className="st-hitl-field">
+              <span>正面问题</span>
+              <input
+                className="st-hitl-input"
+                value={c.question}
+                disabled={resuming || !c.checked}
+                onChange={(e) => updateCard(idx, { question: e.target.value })}
+              />
+            </label>
+            <label className="st-hitl-field">
+              <span>背面答案</span>
+              <textarea
+                className="st-hitl-textarea"
+                rows={3}
+                value={c.answer}
+                disabled={resuming || !c.checked}
+                onChange={(e) => updateCard(idx, { answer: e.target.value })}
+              />
+            </label>
+            <label className="st-hitl-field">
+              <span>标签（逗号分隔）</span>
+              <input
+                className="st-hitl-input"
+                value={c.tagsText}
+                disabled={resuming || !c.checked}
+                onChange={(e) => updateCard(idx, { tagsText: e.target.value })}
+              />
+            </label>
+          </div>
+        ))}
+      </div>
+      <div className="st-hitl-actions">
+        <button
+          type="button"
+          className="st-btn st-btn-approve"
+          disabled={resuming || checkedCards.length === 0}
+          onClick={handleApprove}
+        >
+          {resuming ? '正在安全合并写入…' : `✅ 批准并写入 ${checkedCards.length} 张速查卡`}
+        </button>
+        <button
+          type="button"
+          className="st-btn st-btn-reject"
+          disabled={resuming}
+          onClick={() => onSubmit('reject', undefined, '用户手动取消写入')}
+        >
+          ✕ 驳回取消
+        </button>
+      </div>
+    </div>
+  )
 }
 
 function TurnAnswer({
@@ -43,12 +261,18 @@ function TurnAnswer({
   isFocused,
   onFocusTurn,
   onCiteClick,
+  onResumeApproval,
 }: {
   turn: StudyTurn
   turnIndex: number
   isFocused: boolean
   onFocusTurn: () => void
   onCiteClick: (ref: number) => void
+  onResumeApproval: (
+    decision: 'approve' | 'edit_and_approve' | 'reject',
+    editedCards?: StudyFlashcardDraft[],
+    reason?: string,
+  ) => void
 }) {
   const renderedAnswer = useMemo(() => {
     if (!turn.answer) return ''
@@ -109,12 +333,32 @@ function TurnAnswer({
       {/* 执行过程步骤时间线 */}
       {turn.steps.length > 0 && (
         <div className="st-steps">
-          {turn.steps.map((st) => (
-            <div key={st.stage} className="st-step-item">
-              <span className={`st-step-dot st-dot-${st.stage}`} />
-              <span className="st-step-stage">{STAGE_LABELS[st.stage] ?? st.stage}</span>
+          {turn.steps.map((st, i) => (
+            <div key={`${st.stage}-${i}`} className="st-step-item">
+              <span className={`st-step-dot st-dot-${st.stage.split('_')[0]}`} />
+              <span className="st-step-stage">{stageLabelOf(st.stage)}</span>
               <span className="st-step-label">{st.label}</span>
               {st.ms !== undefined && <span className="st-step-ms">{st.ms} ms</span>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* M3 工具调用卡片 */}
+      {turn.toolCalls.length > 0 && (
+        <div className="st-tools-wrap" onClick={(e) => e.stopPropagation()}>
+          {turn.toolCalls.map((tc) => (
+            <div
+              key={tc.call_id}
+              className={`st-tool-card ${tc.rejected ? 'is-rejected' : tc.ok === false ? 'is-fail' : 'is-ok'}`}
+            >
+              <div className="st-tool-top">
+                <span className="st-tool-name">🛠️ {tc.name}</span>
+                {tc.risk === 'WRITE_CONFIRM' && <span className="st-tool-risk">HITL 写确认</span>}
+                {tc.deduplicated && <span className="st-tool-risk">幂等去重</span>}
+                {tc.ms !== undefined && <span className="st-step-ms">{tc.ms} ms</span>}
+              </div>
+              {tc.summary && <div className="st-tool-summary">{tc.summary}</div>}
             </div>
           ))}
         </div>
@@ -127,9 +371,11 @@ function TurnAnswer({
       <div className="st-answer-card">
         <div className="st-answer-head">
           <span>
-            {turn.grounded === false
-              ? '🛡️ 边界拒答保护'
-              : '✨ 伴学讲解（点击角标查看原文证据）'}
+            {turn.phase === 'waiting_approval'
+              ? '⏸️ 等待人类确认（LangGraph Checkpoint 已挂起）'
+              : turn.grounded === false
+                ? '🛡️ 边界拒答保护'
+                : '✨ 伴学讲解（点击角标查看原文证据）'}
           </span>
           {turn.metrics && (
             <span className="st-metrics">
@@ -142,7 +388,7 @@ function TurnAnswer({
         </div>
 
         {turn.phase === 'running' && !turn.answer ? (
-          <div className="st-skeleton">正在执行多路检索与精排，准备生成讲解…</div>
+          <div className="st-skeleton">正在执行多路检索与伴学推理…</div>
         ) : (
           <div
             className="st-answer-md msg msg-body"
@@ -150,7 +396,28 @@ function TurnAnswer({
             dangerouslySetInnerHTML={{ __html: renderedAnswer }}
           />
         )}
+
+        {turn.localSyncedCount !== null && (
+          <div className="st-sync-banner">
+            <span>✅ 已同步云端与本机记忆库（当前共 {turn.localSyncedCount} 条）</span>
+            <a href="/tools/flashcards" target="_blank" rel="noopener noreferrer" className="st-cite-link">
+              打开 NoteLab 速查卡开始复习 ↗
+            </a>
+          </div>
+        )}
       </div>
+
+      {/* M3 交互式随堂自测卡 */}
+      {turn.quizzes.length > 0 && <QuizCardsBlock quizzes={turn.quizzes} />}
+
+      {/* M3 可编辑 HITL 闪卡审批卡 */}
+      {turn.pendingApproval && (
+        <ApprovalFlashcardsCard
+          approval={turn.pendingApproval}
+          resuming={turn.resuming}
+          onSubmit={onResumeApproval}
+        />
+      )}
     </div>
   )
 }
@@ -195,7 +462,7 @@ export default function StudyView({ s, hidden }: Props) {
 
   return (
     <section className="view st-view" id="studyView" hidden={hidden}>
-      {/* 顶部知识库状态、精排切换、评测基线与领域筛选条 */}
+      {/* 顶部知识库状态、Agent/精排切换、评测基线与领域筛选条 */}
       <div className="st-toolbar">
         <div className="st-toolbar-row">
           <span className="st-kb-badge" title="知识库独立落在 study-kb.db，与用户会话库物理隔离">
@@ -214,6 +481,28 @@ export default function StudyView({ s, hidden }: Props) {
           >
             检索：{modeLabel}
           </span>
+
+          {/* M3 运行模式切换：自动路由（普通答疑快流 / 工具意图自动进 LangGraph）vs 强制 Agent 模式 */}
+          <div className="st-rerank-switch" role="group" aria-label="伴学引擎模式">
+            <button
+              type="button"
+              className={`st-seg-btn ${!s.agentMode ? 'active' : ''}`}
+              disabled={running}
+              title="自动路由：常规提问极速流式 RAG，查进度/出测验/写闪卡自动切 LangGraph 状态图"
+              onClick={() => s.setAgentMode(false)}
+            >
+              智能路由
+            </button>
+            <button
+              type="button"
+              className={`st-seg-btn ${s.agentMode ? 'active' : ''}`}
+              disabled={running}
+              title="强制进入 LangGraph Agent 循环，自主调度 4 个工具（检索/进度/测验/HITL 闪卡）"
+              onClick={() => s.setAgentMode(true)}
+            >
+              Agent 工具
+            </button>
+          </div>
 
           {/* M2 精排模式切换 */}
           <div className="st-rerank-switch" role="group" aria-label="精排策略">
@@ -346,17 +635,15 @@ export default function StudyView({ s, hidden }: Props) {
         </div>
       </div>
 
-      {/* 主内容区：左侧多轮流式问答与步骤，右侧原文证据抽屉 */}
+      {/* 主内容区：左侧多轮问答/工具/审批，右侧原文证据抽屉 */}
       <div className="st-body">
         <div className="st-main-col" ref={mainColRef}>
           {s.turns.length === 0 ? (
             <div className="st-empty">
               <div className="st-empty-icon">🧭</div>
-              <h2>NoteLab AI 伴学导师（M2 · 多路混合检索与多轮改写）</h2>
+              <h2>NoteLab AI 伴学导师（M3 · LangGraph + HITL 跨端写闪卡）</h2>
               <p>
-                直接检索本站 <b>{kb?.docs_count ?? 546} 篇系统教材</b>，支持{' '}
-                <b>多轮指代追问改写</b>、<b>Multi-RRF 融合</b> 与 <b>规则 / LLM 双精排</b>；
-                超出知识库范围的问题会主动拒答，绝不硬编。
+                基于 <b>{kb?.docs_count ?? 548} 篇博客教材</b> 与 <b>LangGraph 状态图</b>：支持多轮改写检索、读取你的 NoteLab 学习进度、生成交互式随堂测验，以及经 <b>人工审批 + LWW 幂等合并</b> 安全写入 SM-2 速查卡。
               </p>
               <div className="st-presets">
                 {(s.status?.presets ?? []).map((p) => (
@@ -387,6 +674,9 @@ export default function StudyView({ s, hidden }: Props) {
                   isFocused={s.activeTurn?.localId === turn.localId}
                   onFocusTurn={() => s.selectTurn(turn.localId)}
                   onCiteClick={(ref) => s.selectTurn(turn.localId, ref)}
+                  onResumeApproval={(decision, cards, reason) =>
+                    void s.resumeApproval(turn.localId, decision, cards, reason)
+                  }
                 />
               ))}
             </div>
@@ -449,7 +739,7 @@ export default function StudyView({ s, hidden }: Props) {
         {s.turns.length > 0 && (
           <div className="st-followup-bar">
             <span>
-              💬 多轮上下文已挂载（{s.turns.length} 轮）· 可直接追问（如「那线上排查它应该加什么参数？」），系统将自动改写指代
+              💬 多轮上下文已挂载（{s.turns.length} 轮）· 可追问细节，或直接说「把刚才的重点生成 2 张速查卡」触发 HITL 审批
             </span>
             <button
               type="button"
@@ -467,8 +757,8 @@ export default function StudyView({ s, hidden }: Props) {
             rows={2}
             placeholder={
               s.turns.length > 0
-                ? '继续基于当前内容追问（Enter 发送，Shift+Enter 换行）…'
-                : '输入你想学习或排查的问题（Enter 发送，Shift+Enter 换行）…'
+                ? '继续追问、出随堂测验，或说「把上面重点存成速查卡」（Enter 发送）…'
+                : '输入技术问题，或试试「查我学习进度」「出 3 道 RAG 随堂题」「生成虚拟线程速查卡」…'
             }
             value={s.queryInput}
             onChange={(e) => s.setQueryInput(e.target.value)}

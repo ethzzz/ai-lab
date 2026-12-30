@@ -1,9 +1,9 @@
-"""Study Copilot 路由：/api/study/*（状态与知识库/评测指标、M2 多轮 SSE 伴学问答、历史回放 CRUD）。
+"""Study Copilot 路由：/api/study/*（M1–M3 完整链路：多路混合 RAG + LangGraph 工具图 + HITL 断点续跑）。
 
 安全与配额约束：
 - 全部业务端点强制走 `guard(req)` + `get_c_user(req)`，数据按 `uid` 严格隔离；
-- 问答请求复用全站 `quota.reserve(uid)` / `quota.record_tokens(...)`；
-- SSE 帧严格对齐 M0 蓝图协议：`run_started → step_status(rewrite/retrieve/rerank/generate) → retrieval → token → done / error`。
+- 发起新问答经 `quota.reserve(uid)` 预占 1 次请求额度；HITL 审批恢复（`/resume`）不重复扣请求次数；
+- 写工具审批恢复强制经过「乐观锁 CAS（version）+ 幂等执行表（idempotency_key）」双重防线。
 """
 from __future__ import annotations
 
@@ -22,8 +22,10 @@ from ..llm.gateway import get_model_alias, get_model_provider
 from ..security import get_c_user, guard
 from . import kb_store, store
 from .embeddings import EmbeddingClient
+from .graph import resume_study_agent_graph, run_study_agent_graph, should_use_agent_graph
 from .prompts import STARTER_PRESETS, build_rag_messages
 from .retriever import retrieve_async
+from .tools import ToolRuntimeContext
 
 log = logging.getLogger("ai-lab.study")
 
@@ -65,9 +67,13 @@ def _compact_eval_summary(latest: dict[str, Any] | None) -> dict[str, Any] | Non
     }
 
 
+def _sse_frame(payload: dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
 @router.get("/status")
 async def study_status(req: Request):
-    """返回知识库规模、当前检索/精排模式、可选分类、最新评测摘要与示范问题。"""
+    """返回知识库规模、当前检索/精排模式、LangGraph 能力标记、最新评测摘要与示范问题。"""
     denied = guard(req)
     if denied:
         return denied
@@ -80,6 +86,7 @@ async def study_status(req: Request):
         "fast_model": s.study_fast_model,
         "retrieval_mode": "hybrid" if embed_ready else "multi_rrf",
         "rerank_mode": s.study_rerank_mode,
+        "agent_enabled": True,
         "embed_configured": EmbeddingClient().is_enabled(),
         "kb": stats,
         "eval_summary": _compact_eval_summary(latest_eval),
@@ -109,7 +116,7 @@ async def study_eval_latest(req: Request):
 
 @router.post("/runs")
 async def run_study_qa(req: Request):
-    """执行 M2 多路混合 RAG + 多轮改写 + 精排伴学问答，按标准化 SSE 协议流式推送。"""
+    """执行伴学问答：普通技术答疑走极速流式 RAG，工具/进度/测验/闪卡意图自动走 LangGraph + HITL 状态图。"""
     denied = guard(req)
     if denied:
         return denied
@@ -133,6 +140,9 @@ async def run_study_qa(req: Request):
     history = _sanitize_history(body.get("history"))
     req_rerank = str(body.get("rerank_mode") or "").strip().lower()
     rerank_override = req_rerank if req_rerank in ALLOWED_RERANK_MODES else None
+    force_agent = bool(body.get("agent_mode") is True)
+    use_agent_graph = should_use_agent_graph(query, force_agent=force_agent)
+    cookie_header = req.headers.get("cookie") or ""
 
     kb_stats = kb_store.get_stats()
     if kb_stats["docs_count"] == 0:
@@ -150,262 +160,648 @@ async def run_study_qa(req: Request):
     model_alias = get_model_alias()
     provider = get_model_provider()
 
-    async def event_stream():
-        t_start = time.perf_counter()
-        ttft_ms = 0
-        answer = ""
-        usage: dict[str, Any] = {}
-        steps: list[dict[str, Any]] = []
-        citations: list[dict[str, Any]] = []
-        retrieval_mode = "bm25"
-        rerank_mode_used = rerank_override or get_settings().study_rerank_mode
-        rewritten_query = query
-        grounded = False
-        prompt_text = query
-
-        def sse(payload: dict[str, Any]) -> str:
-            return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
-        try:
-            yield sse({"type": "run_started", "run_id": run_uuid, "model": model_alias})
-
-            # 1) 多轮改写 + 多路 RRF 检索 + 精排
-            init_label = (
-                "正在结合上文改写指代并检索 NoteLab 博客知识库…"
-                if history
-                else "正在多路检索 NoteLab 博客知识库…"
-            )
-            yield sse({"type": "step_status", "stage": "retrieve", "label": init_label})
-
-            ret = await retrieve_async(
-                query,
+    if use_agent_graph:
+        return StreamingResponse(
+            _stream_agent_graph_run(
+                run_uuid=run_uuid,
+                uid=uid,
+                cookie=cookie_header,
+                query=query,
                 category=category,
-                top_k=top_k,
+                rerank_mode=rerank_override or get_settings().study_rerank_mode,
                 history=history,
-                use_llm_rewrite=True,
-                enable_synonym_expansion=True,
-                rerank_mode=rerank_override,
-            )
-            retrieval_mode = ret.mode
-            rerank_mode_used = ret.rerank_mode
-            rewritten_query = ret.rewritten_query or query
-            grounded = ret.grounded
-            citations = [h.to_public_dict() for h in ret.hits]
+                force_agent=force_agent,
+                model_alias=model_alias,
+                provider=provider,
+            ),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
-            # 若发生多轮指代补全或技术同义词扩展，向前端推送透明的 rewrite 步骤
-            if ret.rewrite_reason == "ood_guard":
-                step_rw = {
-                    "stage": "rewrite",
-                    "label": "意图预检：识别为非技术/实时生活类问题，触发库外拒答保护",
-                    "ms": ret.rewrite_ms,
-                }
-                steps.append(step_rw)
-                yield sse({"type": "step_status", **step_rw})
-            elif rewritten_query.strip() != query.strip() or ret.expanded_queries:
-                via = "快模型指代补全" if ret.rewrite_used_llm else (
-                    "多轮规则补全" if ret.rewrite_reason == "rule_coref" else "技术同义词多路扩展"
-                )
-                extra_suffix = f"（+{len(ret.expanded_queries)} 路扩展 RRF）" if ret.expanded_queries else ""
-                preview = rewritten_query if rewritten_query.strip() != query.strip() else query
-                if len(preview) > 64:
-                    preview = preview[:64].rstrip() + "…"
-                step_rw = {
-                    "stage": "rewrite",
-                    "label": f"{via} →「{preview}」{extra_suffix}",
-                    "ms": ret.rewrite_ms,
-                }
-                steps.append(step_rw)
-                yield sse({"type": "step_status", **step_rw})
+    return StreamingResponse(
+        _stream_fast_rag_run(
+            run_uuid=run_uuid,
+            uid=uid,
+            query=query,
+            category=category,
+            top_k=top_k,
+            history=history,
+            rerank_override=rerank_override,
+            model_alias=model_alias,
+            provider=provider,
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
-            retrieve_label = (
-                f"命中 {len(ret.hits)} 段原文（{ret.mode.upper()} · 词覆盖 {int(ret.best_coverage * 100)}%）"
-                if ret.grounded
-                else f"未命中高相关资料（最高词覆盖 {int(ret.best_coverage * 100)}%，将触发边界拒答）"
-            )
-            step_ret = {
-                "stage": "retrieve",
-                "label": retrieve_label,
-                "ms": max(0, ret.retrieval_ms - ret.rewrite_ms - ret.rerank_ms),
-                "mode": ret.mode,
-                "grounded": ret.grounded,
-                "hits_count": len(ret.hits),
+
+async def _stream_agent_graph_run(
+    *,
+    run_uuid: str,
+    uid: str,
+    cookie: str,
+    query: str,
+    category: str,
+    rerank_mode: str,
+    history: list[dict[str, str]],
+    force_agent: bool,
+    model_alias: str,
+    provider: Any,
+):
+    t_start = time.perf_counter()
+    usage: dict[str, Any] = {}
+    answer = ""
+    prompt_text = query
+
+    try:
+        yield _sse_frame({"type": "run_started", "run_id": run_uuid, "model": model_alias, "mode": "agent"})
+        yield _sse_frame(
+            {
+                "type": "step_status",
+                "stage": "agent",
+                "label": "正在运行 LangGraph 伴学 Agent（检索 + 工具调用 + 安全门禁）…",
             }
-            steps.append(step_ret)
-            yield sse({"type": "step_status", **step_ret})
+        )
 
-            if ret.hits:
-                rr_via = (
-                    f"LLM Listwise 精排（最高相关 {ret.top_relevance:.1f}/10）"
-                    if ret.rerank_used_llm and ret.top_relevance is not None
-                    else ("多特征确定性精排（标题/章节/标识符加权）" if ret.rerank_mode == "heuristic" else f"精排模式：{ret.rerank_mode}")
-                )
-                step_rr = {
-                    "stage": "rerank",
-                    "label": rr_via,
-                    "ms": ret.rerank_ms,
-                    "mode": ret.rerank_mode,
-                }
-                steps.append(step_rr)
-                yield sse({"type": "step_status", **step_rr})
+        ctx = ToolRuntimeContext(
+            uid=uid,
+            cookie=cookie,
+            category=category,
+            rerank_mode=rerank_mode,
+        )
+        out = await run_study_agent_graph(
+            run_uuid=run_uuid,
+            uid=uid,
+            query=query,
+            category=category,
+            rerank_mode=rerank_mode,
+            history=history,
+            force_agent=force_agent,
+            ctx=ctx,
+            provider=provider,
+        )
+        state = out["state"]
+        thread_id = out["thread_id"]
+        status = out["status"]
+        steps = list(state.get("steps") or [])
+        citations = list(state.get("citations") or [])
+        tool_calls = list(state.get("tool_calls_log") or [])
+        quizzes = list(state.get("quizzes") or [])
+        usage = dict(state.get("usage") or {})
+        retrieval_mode = str(state.get("retrieval_mode") or "multi_rrf")
+        rerank_used = str(state.get("rerank_mode_used") or rerank_mode)
+        rewritten_query = str(state.get("rewritten_query") or query)
+        grounded = bool(state.get("grounded", True))
 
-            yield sse(
+        for st in steps:
+            yield _sse_frame({"type": "step_status", **st})
+
+        yield _sse_frame(
+            {
+                "type": "retrieval",
+                "mode": retrieval_mode,
+                "rerank_mode": rerank_used,
+                "rewritten_query": rewritten_query,
+                "grounded": grounded,
+                "ms": int((time.perf_counter() - t_start) * 1000),
+                "hits": citations,
+            }
+        )
+
+        for tc in tool_calls:
+            yield _sse_frame(
                 {
-                    "type": "retrieval",
-                    "mode": ret.mode,
-                    "rerank_mode": ret.rerank_mode,
-                    "rewritten_query": rewritten_query,
-                    "grounded": ret.grounded,
-                    "ms": ret.retrieval_ms,
-                    "hits": citations,
+                    "type": "tool_call",
+                    "call_id": tc["call_id"],
+                    "name": tc["name"],
+                    "risk": tc.get("risk", "READ_ONLY"),
+                    "args": tc.get("args") or {},
+                }
+            )
+            yield _sse_frame(
+                {
+                    "type": "tool_result",
+                    "call_id": tc["call_id"],
+                    "name": tc["name"],
+                    "ok": bool(tc.get("ok")),
+                    "summary": tc.get("summary") or "",
+                    "ms": int(tc.get("ms") or 0),
+                    "result": tc.get("result"),
                 }
             )
 
-            # 2) 无高相关证据时直接确定性拒答（0 主模型幻觉风险，极速响应）
-            if not ret.grounded:
-                refusal = (
-                    "当前 **NoteLab 博客知识库** 中未检索到与该问题直接相关的技术文章，无法基于原文作答。\n\n"
-                    "- 如果你在排查特定技术问题，建议补充更明确的技术关键词（如 `Java 21 虚拟线程`、`pgvector`、`LangGraph`、`Redis 分布式锁`）；\n"
-                    "- 或者在上方将「知识领域」切回 **全部路线** 后重试。"
-                )
-                answer = refusal
-                ttft_ms = int((time.perf_counter() - t_start) * 1000)
-                yield sse({"type": "token", "delta": refusal})
-                total_ms = int((time.perf_counter() - t_start) * 1000)
-                step_refuse = {
-                    "stage": "generate",
-                    "label": "触发低置信度拒答保护（未调用主模型编造）",
+        if quizzes:
+            yield _sse_frame({"type": "quiz_cards", "quizzes": quizzes})
+
+        total_ms = int((time.perf_counter() - t_start) * 1000)
+
+        if status == "waiting_approval":
+            pending = dict(out["pending_approval"] or {})
+            pending["run_id"] = run_uuid
+            pending["version"] = 1
+            answer = (
+                f"已为你提炼好 **{len(pending.get('items') or [])} 张 NoteLab 速查卡草案**，当前状态已通过 LangGraph Checkpoint 落盘挂起。\n\n"
+                "请在下方审批卡片中检查、勾选或直接修改标题/问答/标签，确认后系统将按 **LWW + 墓碑规则** 安全合并写入你的速查卡库（绝不覆盖已有摘录、闪卡、片段与习惯）。"
+            )
+            steps.append(
+                {
+                    "stage": "approval",
+                    "label": f"触发 HITL 挂起审批（待确认 {len(pending.get('items') or [])} 张速查卡，Checkpoint 已落盘）",
                     "ms": 0,
                 }
-                steps.append(step_refuse)
-                yield sse({"type": "step_status", **step_refuse})
-                rid = store.create_run(
-                    uid=uid,
-                    query=query,
-                    category=category,
-                    retrieval_mode=retrieval_mode,
-                    grounded=False,
-                    steps=steps,
-                    citations=citations,
-                    answer=answer,
-                    status="completed",
-                    ttft_ms=ttft_ms,
-                    total_ms=total_ms,
-                    usage={},
-                    model=model_alias,
-                )
-                yield sse(
-                    {
-                        "type": "done",
-                        "id": rid,
-                        "run_id": run_uuid,
-                        "grounded": False,
-                        "retrieval_mode": retrieval_mode,
-                        "rerank_mode": rerank_mode_used,
-                        "rewritten_query": rewritten_query,
-                        "ttft_ms": ttft_ms,
-                        "total_ms": total_ms,
-                        "usage": {},
-                    }
-                )
-                yield "data: [DONE]\n\n"
-                return
-
-            # 3) 装配 KV Cache 友好提示词（含精简多轮上下文）并流式生成带引用答复
-            yield sse({"type": "step_status", "stage": "generate", "label": "正在基于精排父块原文生成带引用讲解…"})
-            messages = build_rag_messages(
-                query,
-                ret.hits,
-                grounded=True,
-                history=history,
-                rewritten_query=rewritten_query,
             )
-            prompt_text = "\n".join(m["content"] for m in messages)
-
-            t_gen = time.perf_counter()
-            async for delta in provider.chat_stream(messages, usage, enable_thinking=False):
-                if not ttft_ms and delta:
-                    ttft_ms = int((time.perf_counter() - t_start) * 1000)
-                answer += delta
-                yield sse({"type": "token", "delta": delta})
-
-            gen_ms = int((time.perf_counter() - t_gen) * 1000)
-            total_ms = int((time.perf_counter() - t_start) * 1000)
-            if not ttft_ms:
-                ttft_ms = total_ms
-
-            step_gen = {
-                "stage": "generate",
-                "label": f"完成讲解生成（首字 {ttft_ms}ms · 总计 {gen_ms}ms）",
-                "ms": gen_ms,
-            }
-            steps.append(step_gen)
-            yield sse({"type": "step_status", **step_gen})
+            yield _sse_frame({"type": "step_status", **steps[-1]})
+            yield _sse_frame({"type": "token", "delta": answer})
+            yield _sse_frame({"type": "approval_required", **pending})
 
             rid = store.create_run(
                 uid=uid,
+                run_uuid=run_uuid,
+                thread_id=thread_id,
                 query=query,
                 category=category,
                 retrieval_mode=retrieval_mode,
-                grounded=True,
+                grounded=grounded,
                 steps=steps,
                 citations=citations,
+                tool_calls=tool_calls,
+                quizzes=quizzes,
+                pending_approval=pending,
                 answer=answer,
-                status="completed",
-                ttft_ms=ttft_ms,
+                status="waiting_approval",
+                ttft_ms=total_ms,
                 total_ms=total_ms,
                 usage=usage,
                 model=model_alias,
             )
-            yield sse(
+            yield _sse_frame(
                 {
                     "type": "done",
                     "id": rid,
                     "run_id": run_uuid,
-                    "grounded": True,
+                    "status": "waiting_approval",
+                    "grounded": grounded,
                     "retrieval_mode": retrieval_mode,
-                    "rerank_mode": rerank_mode_used,
+                    "rerank_mode": rerank_used,
                     "rewritten_query": rewritten_query,
-                    "ttft_ms": ttft_ms,
+                    "ttft_ms": total_ms,
+                    "total_ms": total_ms,
+                    "usage": usage,
+                }
+            )
+            yield "data: [DONE]\n\n"
+            return
+
+        answer = str(state.get("answer") or "").strip()
+        if not answer and quizzes:
+            answer = f"已为你基于 NoteLab 博客原文生成 **{len(quizzes)} 道随堂自测题**，可以直接在下方卡片作答并查看详细解析。"
+        elif not answer:
+            answer = "已完成工具检索与分析，如需进一步细化或生成速查卡请继续追问。"
+
+        yield _sse_frame({"type": "token", "delta": answer})
+        rid = store.create_run(
+            uid=uid,
+            run_uuid=run_uuid,
+            thread_id=thread_id,
+            query=query,
+            category=category,
+            retrieval_mode=retrieval_mode,
+            grounded=grounded,
+            steps=steps,
+            citations=citations,
+            tool_calls=tool_calls,
+            quizzes=quizzes,
+            answer=answer,
+            status="completed",
+            ttft_ms=total_ms,
+            total_ms=total_ms,
+            usage=usage,
+            model=model_alias,
+        )
+        yield _sse_frame(
+            {
+                "type": "done",
+                "id": rid,
+                "run_id": run_uuid,
+                "status": "completed",
+                "grounded": grounded,
+                "retrieval_mode": retrieval_mode,
+                "rerank_mode": rerank_used,
+                "rewritten_query": rewritten_query,
+                "ttft_ms": total_ms,
+                "total_ms": total_ms,
+                "usage": usage,
+            }
+        )
+        yield "data: [DONE]\n\n"
+    except Exception as e:
+        log.warning("Study Agent 状态图执行失败：%s", e)
+        yield _sse_frame({"type": "error", "code": "AGENT_GRAPH_ERROR", "message": str(e), "retryable": True})
+    finally:
+        if usage or answer:
+            try:
+                quota.record_tokens(uid, usage, prompt_text, answer)
+            except Exception as e:
+                log.warning("记录 Study Agent 用量失败：%s", e)
+
+
+@router.post("/runs/{run_uuid}/resume")
+async def resume_study_approval(req: Request, run_uuid: str):
+    """HITL 人工审批恢复接口：乐观锁 CAS + 幂等表去重 + LangGraph Command(resume) 跨重启续跑（不重复扣请求次数）。"""
+    denied = guard(req)
+    if denied:
+        return denied
+    uid = get_c_user(req)
+    if uid is None:
+        return JSONResponse({"error": "需要 C 端账号登录后使用"}, status_code=401)
+
+    body = await req.json()
+    decision = str(body.get("decision") or "").strip().lower()
+    if decision not in ("approve", "edit_and_approve", "reject"):
+        return JSONResponse({"error": "decision 必须为 approve / edit_and_approve / reject"}, status_code=400)
+
+    try:
+        expected_version = int(body.get("version") or 1)
+    except (TypeError, ValueError):
+        expected_version = 1
+
+    edited_cards = body.get("edited_cards")
+    reason = str(body.get("reason") or "").strip()[:200]
+    req_idem_key = str(body.get("idempotency_key") or "").strip()[:120]
+
+    existing_run = store.get_run_by_uuid(run_uuid, uid)
+    if existing_run is None:
+        return JSONResponse({"error": "审批任务不存在或无权访问"}, status_code=404)
+
+    # 乐观锁 CAS：确保同一审批单在并发连点下仅允许一次抢占成功
+    claimed = store.claim_approval_resume(run_uuid, uid, expected_version)
+    if claimed is None:
+        return JSONResponse(
+            {
+                "error": "该审批单已被处理或存在并发冲突，请勿重复提交",
+                "status": existing_run.get("status"),
+                "version": existing_run.get("version"),
+            },
+            status_code=409,
+        )
+
+    cookie_header = req.headers.get("cookie") or ""
+    model_alias = get_model_alias()
+    provider = get_model_provider()
+
+    async def resume_stream():
+        t_start = time.perf_counter()
+        try:
+            yield _sse_frame(
+                {
+                    "type": "step_status",
+                    "stage": "approval",
+                    "label": "正在从 SQLite Checkpoint 恢复审批并执行安全合并写入…" if decision != "reject" else "正在记录驳回决定并结束挂起状态…",
+                }
+            )
+            ctx = ToolRuntimeContext(
+                uid=uid,
+                cookie=cookie_header,
+                category=claimed.get("category") or "all",
+                rerank_mode=get_settings().study_rerank_mode,
+            )
+            resumed = await resume_study_agent_graph(
+                thread_id=claimed["thread_id"],
+                decision={
+                    "decision": decision,
+                    "edited_cards": edited_cards,
+                    "reason": reason,
+                    "idempotency_key": req_idem_key,
+                },
+                ctx=ctx,
+                provider=provider,
+            )
+            state = resumed["state"]
+            steps = list(state.get("steps") or claimed.get("steps") or [])
+            tool_calls = list(state.get("tool_calls_log") or claimed.get("tool_calls") or [])
+            answer = str(state.get("answer") or "").strip()
+            usage = dict(state.get("usage") or claimed.get("usage") or {})
+            total_ms = int(claimed.get("total_ms") or 0) + int((time.perf_counter() - t_start) * 1000)
+
+            # 推送最新审批工具执行结果（含 written_items / tombstones 供浏览器同步 localStorage）
+            if tool_calls:
+                last_tc = tool_calls[-1]
+                yield _sse_frame(
+                    {
+                        "type": "tool_result",
+                        "call_id": last_tc.get("call_id", ""),
+                        "name": last_tc.get("name", "propose_flashcards"),
+                        "ok": bool(last_tc.get("ok")),
+                        "rejected": bool(last_tc.get("rejected")),
+                        "deduplicated": bool(last_tc.get("deduplicated")),
+                        "summary": last_tc.get("summary") or "",
+                        "ms": int(last_tc.get("ms") or 0),
+                        "result": last_tc.get("result"),
+                    }
+                )
+            if steps:
+                yield _sse_frame({"type": "step_status", **steps[-1]})
+
+            if answer:
+                yield _sse_frame({"type": "token", "delta": "\n\n---\n\n" + answer})
+
+            combined_answer = (claimed.get("answer") or "").strip()
+            full_answer = f"{combined_answer}\n\n---\n\n{answer}".strip() if combined_answer and answer else (answer or combined_answer)
+
+            store.finalize_resumed_run(
+                run_uuid,
+                uid,
+                status="completed",
+                steps=steps,
+                tool_calls=tool_calls,
+                answer=full_answer,
+                total_ms=total_ms,
+                usage=usage,
+                pending_approval=None,
+            )
+            yield _sse_frame(
+                {
+                    "type": "done",
+                    "id": claimed["id"],
+                    "run_id": run_uuid,
+                    "status": "completed",
+                    "grounded": bool(claimed.get("grounded", True)),
+                    "retrieval_mode": claimed.get("retrieval_mode") or "multi_rrf",
+                    "ttft_ms": int(claimed.get("ttft_ms") or 0),
                     "total_ms": total_ms,
                     "usage": usage,
                 }
             )
             yield "data: [DONE]\n\n"
         except Exception as e:
-            log.warning("Study QA 流式执行失败：%s", e)
-            total_ms = int((time.perf_counter() - t_start) * 1000)
-            if answer or citations:
-                try:
-                    store.create_run(
-                        uid=uid,
-                        query=query,
-                        category=category,
-                        retrieval_mode=retrieval_mode,
-                        grounded=grounded,
-                        steps=steps,
-                        citations=citations,
-                        answer=answer,
-                        status="error",
-                        ttft_ms=ttft_ms,
-                        total_ms=total_ms,
-                        usage=usage,
-                        model=model_alias,
-                    )
-                except Exception:
-                    pass
-            yield sse({"type": "error", "code": "STREAM_ERROR", "message": str(e), "retryable": True})
-        finally:
-            if grounded:
-                try:
-                    quota.record_tokens(uid, usage, prompt_text, answer)
-                except Exception as e:
-                    log.warning("记录 Study AI 用量失败：%s", e)
+            log.warning("HITL 审批恢复执行失败：%s", e)
+            # 异常时回退为 waiting_approval（保持递增后的新 version），避免审批单卡死在 resuming
+            store.finalize_resumed_run(
+                run_uuid,
+                uid,
+                status="waiting_approval",
+                steps=list(claimed.get("steps") or []),
+                tool_calls=list(claimed.get("tool_calls") or []),
+                answer=str(claimed.get("answer") or ""),
+                total_ms=int(claimed.get("total_ms") or 0),
+                usage=dict(claimed.get("usage") or {}),
+                pending_approval={**(claimed.get("pending_approval") or {}), "version": claimed["version"]},
+            )
+            yield _sse_frame({"type": "error", "code": "RESUME_ERROR", "message": str(e), "retryable": True})
 
     return StreamingResponse(
-        event_stream(),
+        resume_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def _stream_fast_rag_run(
+    *,
+    run_uuid: str,
+    uid: str,
+    query: str,
+    category: str,
+    top_k: int,
+    history: list[dict[str, str]],
+    rerank_override: str | None,
+    model_alias: str,
+    provider: Any,
+):
+    t_start = time.perf_counter()
+    ttft_ms = 0
+    answer = ""
+    usage: dict[str, Any] = {}
+    steps: list[dict[str, Any]] = []
+    citations: list[dict[str, Any]] = []
+    retrieval_mode = "bm25"
+    rerank_mode_used = rerank_override or get_settings().study_rerank_mode
+    rewritten_query = query
+    grounded = False
+    prompt_text = query
+
+    try:
+        yield _sse_frame({"type": "run_started", "run_id": run_uuid, "model": model_alias, "mode": "rag"})
+
+        init_label = (
+            "正在结合上文改写指代并检索 NoteLab 博客知识库…"
+            if history
+            else "正在多路检索 NoteLab 博客知识库…"
+        )
+        yield _sse_frame({"type": "step_status", "stage": "retrieve", "label": init_label})
+
+        ret = await retrieve_async(
+            query,
+            category=category,
+            top_k=top_k,
+            history=history,
+            use_llm_rewrite=True,
+            enable_synonym_expansion=True,
+            rerank_mode=rerank_override,
+        )
+        retrieval_mode = ret.mode
+        rerank_mode_used = ret.rerank_mode
+        rewritten_query = ret.rewritten_query or query
+        grounded = ret.grounded
+        citations = [h.to_public_dict() for h in ret.hits]
+
+        if ret.rewrite_reason == "ood_guard":
+            step_rw = {
+                "stage": "rewrite",
+                "label": "意图预检：识别为非技术/实时生活类问题，触发库外拒答保护",
+                "ms": ret.rewrite_ms,
+            }
+            steps.append(step_rw)
+            yield _sse_frame({"type": "step_status", **step_rw})
+        elif rewritten_query.strip() != query.strip() or ret.expanded_queries:
+            via = "快模型指代补全" if ret.rewrite_used_llm else (
+                "多轮规则补全" if ret.rewrite_reason == "rule_coref" else "技术同义词多路扩展"
+            )
+            extra_suffix = f"（+{len(ret.expanded_queries)} 路扩展 RRF）" if ret.expanded_queries else ""
+            preview = rewritten_query if rewritten_query.strip() != query.strip() else query
+            if len(preview) > 64:
+                preview = preview[:64].rstrip() + "…"
+            step_rw = {
+                "stage": "rewrite",
+                "label": f"{via} →「{preview}」{extra_suffix}",
+                "ms": ret.rewrite_ms,
+            }
+            steps.append(step_rw)
+            yield _sse_frame({"type": "step_status", **step_rw})
+
+        retrieve_label = (
+            f"命中 {len(ret.hits)} 段原文（{ret.mode.upper()} · 词覆盖 {int(ret.best_coverage * 100)}%）"
+            if ret.grounded
+            else f"未命中高相关资料（最高词覆盖 {int(ret.best_coverage * 100)}%，将触发边界拒答）"
+        )
+        step_ret = {
+            "stage": "retrieve",
+            "label": retrieve_label,
+            "ms": max(0, ret.retrieval_ms - ret.rewrite_ms - ret.rerank_ms),
+            "mode": ret.mode,
+            "grounded": ret.grounded,
+            "hits_count": len(ret.hits),
+        }
+        steps.append(step_ret)
+        yield _sse_frame({"type": "step_status", **step_ret})
+
+        if ret.hits:
+            rr_via = (
+                f"LLM Listwise 精排（最高相关 {ret.top_relevance:.1f}/10）"
+                if ret.rerank_used_llm and ret.top_relevance is not None
+                else ("多特征确定性精排（标题/章节/标识符加权）" if ret.rerank_mode == "heuristic" else f"精排模式：{ret.rerank_mode}")
+            )
+            step_rr = {"stage": "rerank", "label": rr_via, "ms": ret.rerank_ms, "mode": ret.rerank_mode}
+            steps.append(step_rr)
+            yield _sse_frame({"type": "step_status", **step_rr})
+
+        yield _sse_frame(
+            {
+                "type": "retrieval",
+                "mode": ret.mode,
+                "rerank_mode": ret.rerank_mode,
+                "rewritten_query": rewritten_query,
+                "grounded": ret.grounded,
+                "ms": ret.retrieval_ms,
+                "hits": citations,
+            }
+        )
+
+        if not ret.grounded:
+            refusal = (
+                "当前 **NoteLab 博客知识库** 中未检索到与该问题直接相关的技术文章，无法基于原文作答。\n\n"
+                "- 如果你在排查特定技术问题，建议补充更明确的技术关键词（如 `Java 21 虚拟线程`、`pgvector`、`LangGraph`、`Redis 分布式锁`）；\n"
+                "- 或者在上方将「知识领域」切回 **全部路线** 后重试。"
+            )
+            answer = refusal
+            ttft_ms = int((time.perf_counter() - t_start) * 1000)
+            yield _sse_frame({"type": "token", "delta": refusal})
+            total_ms = int((time.perf_counter() - t_start) * 1000)
+            step_refuse = {"stage": "generate", "label": "触发低置信度拒答保护（未调用主模型编造）", "ms": 0}
+            steps.append(step_refuse)
+            yield _sse_frame({"type": "step_status", **step_refuse})
+            rid = store.create_run(
+                uid=uid,
+                run_uuid=run_uuid,
+                query=query,
+                category=category,
+                retrieval_mode=retrieval_mode,
+                grounded=False,
+                steps=steps,
+                citations=citations,
+                answer=answer,
+                status="completed",
+                ttft_ms=ttft_ms,
+                total_ms=total_ms,
+                usage={},
+                model=model_alias,
+            )
+            yield _sse_frame(
+                {
+                    "type": "done",
+                    "id": rid,
+                    "run_id": run_uuid,
+                    "status": "completed",
+                    "grounded": False,
+                    "retrieval_mode": retrieval_mode,
+                    "rerank_mode": rerank_mode_used,
+                    "rewritten_query": rewritten_query,
+                    "ttft_ms": ttft_ms,
+                    "total_ms": total_ms,
+                    "usage": {},
+                }
+            )
+            yield "data: [DONE]\n\n"
+            return
+
+        yield _sse_frame({"type": "step_status", "stage": "generate", "label": "正在基于精排父块原文生成带引用讲解…"})
+        messages = build_rag_messages(
+            query,
+            ret.hits,
+            grounded=True,
+            history=history,
+            rewritten_query=rewritten_query,
+        )
+        prompt_text = "\n".join(m["content"] for m in messages)
+
+        t_gen = time.perf_counter()
+        async for delta in provider.chat_stream(messages, usage, enable_thinking=False):
+            if not ttft_ms and delta:
+                ttft_ms = int((time.perf_counter() - t_start) * 1000)
+            answer += delta
+            yield _sse_frame({"type": "token", "delta": delta})
+
+        gen_ms = int((time.perf_counter() - t_gen) * 1000)
+        total_ms = int((time.perf_counter() - t_start) * 1000)
+        if not ttft_ms:
+            ttft_ms = total_ms
+
+        step_gen = {"stage": "generate", "label": f"完成讲解生成（首字 {ttft_ms}ms · 总计 {gen_ms}ms）", "ms": gen_ms}
+        steps.append(step_gen)
+        yield _sse_frame({"type": "step_status", **step_gen})
+
+        rid = store.create_run(
+            uid=uid,
+            run_uuid=run_uuid,
+            query=query,
+            category=category,
+            retrieval_mode=retrieval_mode,
+            grounded=True,
+            steps=steps,
+            citations=citations,
+            answer=answer,
+            status="completed",
+            ttft_ms=ttft_ms,
+            total_ms=total_ms,
+            usage=usage,
+            model=model_alias,
+        )
+        yield _sse_frame(
+            {
+                "type": "done",
+                "id": rid,
+                "run_id": run_uuid,
+                "status": "completed",
+                "grounded": True,
+                "retrieval_mode": retrieval_mode,
+                "rerank_mode": rerank_mode_used,
+                "rewritten_query": rewritten_query,
+                "ttft_ms": ttft_ms,
+                "total_ms": total_ms,
+                "usage": usage,
+            }
+        )
+        yield "data: [DONE]\n\n"
+    except Exception as e:
+        log.warning("Study QA 流式执行失败：%s", e)
+        total_ms = int((time.perf_counter() - t_start) * 1000)
+        if answer or citations:
+            try:
+                store.create_run(
+                    uid=uid,
+                    run_uuid=run_uuid,
+                    query=query,
+                    category=category,
+                    retrieval_mode=retrieval_mode,
+                    grounded=grounded,
+                    steps=steps,
+                    citations=citations,
+                    answer=answer,
+                    status="error",
+                    ttft_ms=ttft_ms,
+                    total_ms=total_ms,
+                    usage=usage,
+                    model=model_alias,
+                )
+            except Exception:
+                pass
+        yield _sse_frame({"type": "error", "code": "STREAM_ERROR", "message": str(e), "retryable": True})
+    finally:
+        if grounded:
+            try:
+                quota.record_tokens(uid, usage, prompt_text, answer)
+            except Exception as e:
+                log.warning("记录 Study AI 用量失败：%s", e)
 
 
 @router.get("/history")

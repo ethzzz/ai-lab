@@ -7,23 +7,33 @@ import {
   getStudyHistory,
   getStudyStatus,
   listStudyHistory,
+  streamStudyResume,
   streamStudyRun,
 } from '../../api/study'
 import type {
   AgentUsage,
   ChatMessage,
   StudyEvalLatestResp,
+  StudyFlashcardDraft,
   StudyHistoryItem,
   StudyHit,
+  StudyPendingApproval,
+  StudyQuizCard,
   StudyRerankMode,
   StudySseEvent,
   StudyStatusResp,
   StudyStepRecord,
+  StudyToolCall,
 } from '../../api/types'
 import { useHistory } from '../../hooks/useHistory'
 import type { HistoryItemView } from '../../hooks/useHistory'
+import {
+  mergeApprovedFlashcardsIntoLocal,
+  type NotelabMemoryItem,
+  type NotelabTombstone,
+} from '../../lib/notelabMemorySync'
 
-export type StudyPhase = 'idle' | 'running' | 'done' | 'stopped' | 'error'
+export type StudyPhase = 'idle' | 'running' | 'waiting_approval' | 'done' | 'stopped' | 'error'
 
 export interface StudyMetrics {
   retrievalMode: string
@@ -37,13 +47,19 @@ export interface StudyMetrics {
 export interface StudyTurn {
   localId: string
   runDbId: number | null
+  runUuid: string
   query: string
   rewrittenQuery: string
   category: string
   phase: StudyPhase
+  resuming: boolean
   errorMsg: string
   steps: StudyStepRecord[]
   hits: StudyHit[]
+  toolCalls: StudyToolCall[]
+  quizzes: StudyQuizCard[]
+  pendingApproval: StudyPendingApproval | null
+  localSyncedCount: number | null
   grounded: boolean | null
   answer: string
   metrics: StudyMetrics | null
@@ -55,6 +71,8 @@ export interface UseStudyResult {
   setCategory: (cat: string) => void
   rerankMode: StudyRerankMode
   setRerankMode: (mode: StudyRerankMode) => void
+  agentMode: boolean
+  setAgentMode: (v: boolean) => void
   evalOpen: boolean
   evalLoading: boolean
   evalReport: StudyEvalLatestResp['eval']
@@ -73,6 +91,12 @@ export interface UseStudyResult {
   activeId: number | null
   ensureLoaded: () => Promise<void>
   runQuery: (overrideQuery?: string, overrideCategory?: string, fresh?: boolean) => Promise<void>
+  resumeApproval: (
+    localId: string,
+    decision: 'approve' | 'edit_and_approve' | 'reject',
+    editedCards?: StudyFlashcardDraft[],
+    reason?: string,
+  ) => Promise<void>
   stopRun: () => void
   onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void
   history: HistoryItemView[]
@@ -92,6 +116,7 @@ export function useStudy(): UseStudyResult {
   const [status, setStatus] = useState<StudyStatusResp | null>(null)
   const [category, setCategory] = useState<string>('all')
   const [rerankMode, setRerankMode] = useState<StudyRerankMode>('heuristic')
+  const [agentMode, setAgentMode] = useState<boolean>(false)
   const [evalOpen, setEvalOpen] = useState<boolean>(false)
   const [evalLoading, setEvalLoading] = useState<boolean>(false)
   const [evalReport, setEvalReport] = useState<StudyEvalLatestResp['eval']>(null)
@@ -113,8 +138,8 @@ export function useStudy(): UseStudyResult {
     remove: deleteStudyHistory,
     map: (it) => ({
       id: it.id,
-      title: it.query || '未命名提问',
-      tooltip: `${it.query} · ${it.retrieval_mode.toUpperCase()} · 首字 ${it.ttft_ms}ms · ${it.created_at}`,
+      title: `${it.status === 'waiting_approval' ? '⏸ ' : ''}${it.query || '未命名提问'}`,
+      tooltip: `${it.query} · ${it.status === 'waiting_approval' ? '待审批' : it.retrieval_mode.toUpperCase()} · ${it.created_at}`,
     }),
     confirmText: '删除这条伴学记录？',
   })
@@ -155,6 +180,152 @@ export function useStudy(): UseStudyResult {
     setTurns((prev) => prev.map((t) => (t.localId === localId ? updater(t) : t)))
   }, [])
 
+  const applySseEvent = useCallback(
+    (tid: string, ev: StudySseEvent) => {
+      switch (ev.type) {
+        case 'run_started':
+          patchTurn(tid, (t) => ({ ...t, runUuid: ev.run_id || t.runUuid }))
+          break
+        case 'step_status':
+          patchTurn(tid, (t) => {
+            const idx = t.steps.findIndex((s) => s.stage === ev.stage)
+            const nextItem: StudyStepRecord = {
+              stage: ev.stage,
+              label: ev.label,
+              ms: ev.ms,
+              mode: ev.mode,
+              grounded: ev.grounded,
+              hits_count: ev.hits_count,
+            }
+            if (idx >= 0) {
+              const copy = t.steps.slice()
+              copy[idx] = nextItem
+              return { ...t, steps: copy }
+            }
+            return { ...t, steps: [...t.steps, nextItem] }
+          })
+          break
+        case 'retrieval':
+          patchTurn(tid, (t) => ({
+            ...t,
+            hits: ev.hits || [],
+            grounded: ev.grounded,
+            rewrittenQuery: ev.rewritten_query || t.rewrittenQuery,
+          }))
+          setActiveTurnId(tid)
+          setSelectedRef(ev.hits && ev.hits.length > 0 ? ev.hits[0].ref : null)
+          break
+        case 'tool_call':
+          patchTurn(tid, (t) => {
+            const exists = t.toolCalls.some((c) => c.call_id === ev.call_id)
+            if (exists) return t
+            return {
+              ...t,
+              toolCalls: [
+                ...t.toolCalls,
+                {
+                  call_id: ev.call_id,
+                  name: ev.name,
+                  risk: ev.risk,
+                  args: ev.args,
+                },
+              ],
+            }
+          })
+          break
+        case 'tool_result': {
+          // 若是速查卡写入成功，立即将 written_items 同源 LWW 合并进本机 localStorage 并广播事件
+          const resObj = ev.result as
+            | { written_items?: NotelabMemoryItem[]; tombstones?: NotelabTombstone[] }
+            | undefined
+          let syncedTotal: number | null = null
+          if (ev.ok && !ev.rejected && resObj?.written_items?.length) {
+            syncedTotal = mergeApprovedFlashcardsIntoLocal(
+              resObj.written_items,
+              resObj.tombstones ?? [],
+            )
+          }
+          patchTurn(tid, (t) => {
+            const idx = t.toolCalls.findIndex((c) => c.call_id === ev.call_id)
+            const updated: StudyToolCall = {
+              ...(idx >= 0 ? t.toolCalls[idx] : { call_id: ev.call_id, name: ev.name }),
+              ok: ev.ok,
+              rejected: ev.rejected,
+              deduplicated: ev.deduplicated,
+              summary: ev.summary,
+              ms: ev.ms,
+              result: ev.result,
+            }
+            const nextCalls = idx >= 0 ? t.toolCalls.map((c, i) => (i === idx ? updated : c)) : [...t.toolCalls, updated]
+            return {
+              ...t,
+              toolCalls: nextCalls,
+              localSyncedCount: syncedTotal ?? t.localSyncedCount,
+            }
+          })
+          break
+        }
+        case 'quiz_cards':
+          patchTurn(tid, (t) => ({ ...t, quizzes: ev.quizzes || [] }))
+          break
+        case 'approval_required':
+          patchTurn(tid, (t) => ({
+            ...t,
+            runUuid: ev.run_id || t.runUuid,
+            phase: 'waiting_approval',
+            pendingApproval: {
+              run_id: ev.run_id,
+              version: ev.version,
+              action_type: ev.action_type,
+              tool_name: ev.tool_name,
+              call_id: ev.call_id,
+              idempotency_key: ev.idempotency_key,
+              items: ev.items || [],
+            },
+          }))
+          setPhase('waiting_approval')
+          break
+        case 'token':
+          patchTurn(tid, (t) => ({ ...t, answer: t.answer + ev.delta }))
+          break
+        case 'done': {
+          const nextPhase: StudyPhase = ev.status === 'waiting_approval' ? 'waiting_approval' : 'done'
+          patchTurn(tid, (t) => ({
+            ...t,
+            runDbId: ev.id ?? t.runDbId,
+            runUuid: ev.run_id || t.runUuid,
+            rewrittenQuery: ev.rewritten_query || t.rewrittenQuery,
+            phase: nextPhase,
+            resuming: false,
+            pendingApproval: nextPhase === 'waiting_approval' ? t.pendingApproval : null,
+            metrics: {
+              retrievalMode: ev.retrieval_mode,
+              rerankMode: ev.rerank_mode,
+              grounded: ev.grounded,
+              ttftMs: ev.ttft_ms,
+              totalMs: ev.total_ms,
+              usage: ev.usage || {},
+            },
+          }))
+          if (ev.id) setActiveId(ev.id)
+          setPhase(nextPhase)
+          void reloadHistory()
+          break
+        }
+        case 'error':
+          patchTurn(tid, (t) => ({
+            ...t,
+            phase: t.pendingApproval ? 'waiting_approval' : 'error',
+            resuming: false,
+            errorMsg: ev.message || ev.error || '伴学问答失败',
+          }))
+          setPhase('error')
+          break
+      }
+    },
+    [patchTurn, reloadHistory],
+  )
+
   const runQuery = useCallback(
     async (overrideQuery?: string, overrideCategory?: string, fresh?: boolean) => {
       const q = (overrideQuery ?? queryInput).trim()
@@ -163,7 +334,6 @@ export function useStudy(): UseStudyResult {
       if (overrideCategory !== undefined) setCategory(overrideCategory)
       setQueryInput('')
 
-      // 构造最近 3 轮已完成对话作为多轮追问上下文（预设示例卡点击时 fresh=true 开启新线程）
       const prevTurns = fresh ? [] : turnsRef.current
       const historyPayload: ChatMessage[] = []
       for (const t of prevTurns.slice(-3)) {
@@ -181,13 +351,19 @@ export function useStudy(): UseStudyResult {
       const newTurn: StudyTurn = {
         localId: tid,
         runDbId: null,
+        runUuid: '',
         query: q,
         rewrittenQuery: '',
         category: cat,
         phase: 'running',
+        resuming: false,
         errorMsg: '',
         steps: [],
         hits: [],
+        toolCalls: [],
+        quizzes: [],
+        pendingApproval: null,
+        localSyncedCount: null,
         grounded: null,
         answer: '',
         metrics: null,
@@ -199,72 +375,6 @@ export function useStudy(): UseStudyResult {
       setActiveId(null)
       setPhase('running')
 
-      const onEvent = (ev: StudySseEvent) => {
-        switch (ev.type) {
-          case 'run_started':
-            break
-          case 'step_status':
-            patchTurn(tid, (t) => {
-              const idx = t.steps.findIndex((s) => s.stage === ev.stage)
-              const nextItem: StudyStepRecord = {
-                stage: ev.stage,
-                label: ev.label,
-                ms: ev.ms,
-                mode: ev.mode,
-                grounded: ev.grounded,
-                hits_count: ev.hits_count,
-              }
-              if (idx >= 0) {
-                const copy = t.steps.slice()
-                copy[idx] = nextItem
-                return { ...t, steps: copy }
-              }
-              return { ...t, steps: [...t.steps, nextItem] }
-            })
-            break
-          case 'retrieval':
-            patchTurn(tid, (t) => ({
-              ...t,
-              hits: ev.hits || [],
-              grounded: ev.grounded,
-              rewrittenQuery: ev.rewritten_query || t.rewrittenQuery,
-            }))
-            setActiveTurnId(tid)
-            setSelectedRef(ev.hits && ev.hits.length > 0 ? ev.hits[0].ref : null)
-            break
-          case 'token':
-            patchTurn(tid, (t) => ({ ...t, answer: t.answer + ev.delta }))
-            break
-          case 'done':
-            patchTurn(tid, (t) => ({
-              ...t,
-              runDbId: ev.id ?? t.runDbId,
-              rewrittenQuery: ev.rewritten_query || t.rewrittenQuery,
-              phase: 'done',
-              metrics: {
-                retrievalMode: ev.retrieval_mode,
-                rerankMode: ev.rerank_mode,
-                grounded: ev.grounded,
-                ttftMs: ev.ttft_ms,
-                totalMs: ev.total_ms,
-                usage: ev.usage || {},
-              },
-            }))
-            if (ev.id) setActiveId(ev.id)
-            setPhase('done')
-            void reloadHistory()
-            break
-          case 'error':
-            patchTurn(tid, (t) => ({
-              ...t,
-              phase: 'error',
-              errorMsg: ev.message || ev.error || '伴学问答失败',
-            }))
-            setPhase('error')
-            break
-        }
-      }
-
       try {
         await streamStudyRun(
           {
@@ -273,8 +383,9 @@ export function useStudy(): UseStudyResult {
             top_k: 5,
             history: historyPayload.length ? historyPayload : undefined,
             rerank_mode: rerankMode,
+            agent_mode: agentMode || undefined,
           },
-          onEvent,
+          (ev) => applySseEvent(tid, ev),
           ctrl.signal,
         )
         patchTurn(tid, (t) => (t.phase === 'running' ? { ...t, phase: 'done' } : t))
@@ -292,7 +403,48 @@ export function useStudy(): UseStudyResult {
         if (abortRef.current === ctrl) abortRef.current = null
       }
     },
-    [queryInput, category, phase, rerankMode, patchTurn, reloadHistory],
+    [queryInput, category, phase, rerankMode, agentMode, applySseEvent, patchTurn],
+  )
+
+  const resumeApproval = useCallback(
+    async (
+      localId: string,
+      decision: 'approve' | 'edit_and_approve' | 'reject',
+      editedCards?: StudyFlashcardDraft[],
+      reason?: string,
+    ) => {
+      const target = turnsRef.current.find((t) => t.localId === localId)
+      const pa = target?.pendingApproval
+      if (!target || !pa || target.resuming) return
+
+      patchTurn(localId, (t) => ({ ...t, resuming: true, errorMsg: '' }))
+      setPhase('running')
+
+      try {
+        await streamStudyResume(
+          pa.run_id || target.runUuid,
+          {
+            decision,
+            edited_cards: editedCards,
+            reason,
+            version: pa.version,
+            idempotency_key: pa.idempotency_key,
+          },
+          (ev) => applySseEvent(localId, ev),
+        )
+        patchTurn(localId, (t) => ({ ...t, resuming: false }))
+        setPhase((cur) => (cur === 'running' ? 'done' : cur))
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        patchTurn(localId, (t) => ({
+          ...t,
+          resuming: false,
+          errorMsg: msg,
+        }))
+        setPhase('error')
+      }
+    },
+    [applySseEvent, patchTurn],
   )
 
   const stopRun = useCallback(() => {
@@ -327,16 +479,28 @@ export function useStudy(): UseStudyResult {
     try {
       const detail = await getStudyHistory(id)
       const tid = `hist-${detail.id}`
+      const p: StudyPhase =
+        detail.status === 'waiting_approval'
+          ? 'waiting_approval'
+          : detail.status === 'error'
+            ? 'error'
+            : 'done'
       const turn: StudyTurn = {
         localId: tid,
         runDbId: detail.id,
+        runUuid: detail.run_uuid || '',
         query: detail.query,
         rewrittenQuery: '',
         category: detail.category || 'all',
-        phase: detail.status === 'error' ? 'error' : 'done',
+        phase: p,
+        resuming: false,
         errorMsg: '',
         steps: detail.steps || [],
         hits: detail.citations || [],
+        toolCalls: detail.tool_calls || [],
+        quizzes: detail.quizzes || [],
+        pendingApproval: detail.pending_approval || null,
+        localSyncedCount: null,
         grounded: detail.grounded,
         answer: detail.answer || '',
         metrics: {
@@ -353,7 +517,7 @@ export function useStudy(): UseStudyResult {
       setTurns([turn])
       setActiveTurnId(tid)
       setSelectedRef(turn.hits.length ? turn.hits[0].ref : null)
-      setPhase(turn.phase)
+      setPhase(p)
     } catch {
       /* ignore */
     }
@@ -391,6 +555,8 @@ export function useStudy(): UseStudyResult {
     setCategory,
     rerankMode,
     setRerankMode,
+    agentMode,
+    setAgentMode,
     evalOpen,
     evalLoading,
     evalReport,
@@ -409,6 +575,7 @@ export function useStudy(): UseStudyResult {
     activeId,
     ensureLoaded,
     runQuery,
+    resumeApproval,
     stopRun,
     onKeyDown,
     history,
