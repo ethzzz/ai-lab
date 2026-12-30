@@ -241,6 +241,48 @@ class TestM3LangGraphAndHitl(unittest.TestCase):
         self.assertFalse(should_use_agent_graph("Java 21 虚拟线程为什么会发生 Pinning？"))
         self.assertFalse(should_use_agent_graph("今天上海实时气温多少度？"))
 
+    def test_study_progress_parses_java_catalog_flat_items_shape(self) -> None:
+        """契约对齐：notelab-java StudyRoadmapDao.loadCatalogTree 返回 module.items 扁平数组（含 stage_name）。"""
+
+        class _StubProgressClient(NotelabClient):
+            async def _request_json(self, method: str, path: str, *, cookie: str = "", json_body=None):
+                if path == "/api/c/study/progress":
+                    return {
+                        "done_count": 1,
+                        "learning_count": 1,
+                        "recent": {"item_id": 102, "module_code": "java", "status": 1},
+                        "items": {
+                            "101": {"item_id": 101, "module_id": 1, "status": 2, "note": "已掌握", "updated_at": "2026-12-29"},
+                            "102": {"item_id": 102, "module_id": 1, "status": 1, "note": "Pinning 待练", "updated_at": "2026-12-30"},
+                        },
+                    }
+                if path == "/api/c/study/catalog":
+                    return {
+                        "modules": [
+                            {
+                                "id": 1,
+                                "code": "java",
+                                "title": "Java从入门到精通",
+                                "items": [
+                                    {"id": 101, "stage_name": "基础阶段", "title": "第 1 章 · JVM 内存模型", "article_url": "/blog/posts/java-01/"},
+                                    {"id": 102, "stage_name": "并发阶段", "title": "第 25 章 · 虚拟线程", "article_url": "/blog/posts/java-25/"},
+                                    {"id": 103, "stage_name": "并发阶段", "title": "第 26 章 · 锁优化", "article_url": "/blog/posts/java-26/"},
+                                ],
+                            }
+                        ]
+                    }
+                raise AssertionError(f"unexpected path: {path}")
+
+        summary = asyncio.run(_StubProgressClient().get_study_progress_summary("notelab_c_session=ok"))
+        self.assertEqual(summary["done_count"], 1)
+        self.assertEqual(summary["learning_count"], 1)
+        self.assertEqual(len(summary["active_modules"]), 1)
+        self.assertEqual(summary["active_modules"][0]["total"], 3)
+        self.assertEqual(summary["active_modules"][0]["percent"], 33.3)
+        self.assertEqual(summary["in_progress_chapters"][0]["title"], "第 25 章 · 虚拟线程")
+        self.assertEqual(summary["in_progress_chapters"][0]["stage"], "并发阶段")
+        self.assertEqual(summary["recommended_next"][0]["title"], "第 26 章 · 锁优化")
+
     @unittest.skipUnless(HAS_LANGGRAPH, "本地未安装 langgraph，在服务端 .venv 执行完整 Checkpoint 重启续跑测试")
     def test_langgraph_sqlite_checkpoint_interrupt_restart_and_idempotent_resume(self) -> None:
         """端到端验收：LangGraph interrupt() 落盘 SQLite → 模拟服务重启重建图实例 → Command(resume) 完成无损合并写入。"""
@@ -317,6 +359,11 @@ class TestM3LangGraphAndHitl(unittest.TestCase):
                 pa = paused["pending_approval"]
                 self.assertEqual(pa["action_type"], "save_flashcards")
                 self.assertEqual(len(pa["items"]), 1)
+
+                # 安全底线硬校验：SQLite Checkpoint 磁盘文件绝不得包含用户 Cookie 明文
+                ckpt_bytes = ckpt_db.read_bytes()
+                self.assertNotIn(b"valid-mock", ckpt_bytes)
+                self.assertNotIn(b"notelab_c_session", ckpt_bytes)
 
                 # 2) 模拟进程重启：重新实例化全新上下文，从磁盘 ckpt_db 读取 Checkpoint 原地 resume
                 resumed = await resume_study_agent_graph(

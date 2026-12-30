@@ -101,38 +101,48 @@ class NotelabClient:
             if hint and hint not in m_title.lower() and hint not in m_code.lower():
                 continue
 
-            stages = mod.get("stages") if isinstance(mod.get("stages"), list) else []
+            raw_items: list[dict[str, Any]] = []
+            if isinstance(mod.get("items"), list):
+                raw_items = [it for it in mod["items"] if isinstance(it, dict)]
+            elif isinstance(mod.get("stages"), list):
+                for st in mod["stages"]:
+                    if isinstance(st, dict) and isinstance(st.get("items"), list):
+                        raw_items.extend(it for it in st["items"] if isinstance(it, dict))
+
             mod_total = 0
             mod_done = 0
             mod_learning = 0
             first_todo: dict[str, Any] | None = None
 
-            for st in stages:
-                if not isinstance(st, dict):
-                    continue
-                st_items = st.get("items") if isinstance(st.get("items"), list) else []
-                for it in st_items:
-                    if not isinstance(it, dict):
-                        continue
-                    mod_total += 1
-                    iid = str(it.get("id") or "")
-                    rec = items_map.get(iid) if iid else None
-                    status = int(rec.get("status", 0)) if isinstance(rec, dict) else 0
-                    title = str(it.get("title") or "")
-                    if status == 2:
-                        mod_done += 1
-                    elif status == 1:
-                        mod_learning += 1
-                        in_progress_chapters.append(
-                            {
-                                "module": m_title,
-                                "title": title,
-                                "note": str(rec.get("note") or "")[:120] if isinstance(rec, dict) else "",
-                                "updated_at": str(rec.get("updated_at") or "") if isinstance(rec, dict) else "",
-                            }
-                        )
-                    elif first_todo is None:
-                        first_todo = {"module": m_title, "title": title}
+            for it in raw_items:
+                mod_total += 1
+                iid = str(it.get("id") or "")
+                rec = items_map.get(iid) if iid else None
+                status = int(rec.get("status", 0)) if isinstance(rec, dict) else 0
+                title = str(it.get("title") or "")
+                stage_name = str(it.get("stage_name") or "")
+                article_url = str(it.get("article_url") or "")
+                if status == 2:
+                    mod_done += 1
+                elif status == 1:
+                    mod_learning += 1
+                    in_progress_chapters.append(
+                        {
+                            "module": m_title,
+                            "stage": stage_name,
+                            "title": title,
+                            "article_url": article_url,
+                            "note": str(rec.get("note") or "")[:120] if isinstance(rec, dict) else "",
+                            "updated_at": str(rec.get("updated_at") or "") if isinstance(rec, dict) else "",
+                        }
+                    )
+                elif first_todo is None:
+                    first_todo = {
+                        "module": m_title,
+                        "stage": stage_name,
+                        "title": title,
+                        "article_url": article_url,
+                    }
 
             if mod_total > 0 and (mod_done > 0 or mod_learning > 0 or hint):
                 module_summaries.append(

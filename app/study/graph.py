@@ -15,12 +15,14 @@
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
 import re
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -127,12 +129,24 @@ def _merge_usage(acc: dict[str, int], delta: dict[str, Any]) -> dict[str, int]:
     return out
 
 
+@dataclass(frozen=True)
+class _GraphRuntimeBundle:
+    ctx: ToolRuntimeContext
+    provider: Any
+    user_db_path: str | None = None
+
+
+_GRAPH_RUNTIME: contextvars.ContextVar[_GraphRuntimeBundle | None] = contextvars.ContextVar(
+    "study_graph_runtime", default=None
+)
+
+
 def _get_runtime(config: dict[str, Any]) -> tuple[ToolRuntimeContext, Any, str | None]:
+    bundle = _GRAPH_RUNTIME.get()
+    if bundle is not None:
+        return bundle.ctx, bundle.provider, bundle.user_db_path
     cfg = config.get("configurable") or {}
-    ctx: ToolRuntimeContext = cfg["ctx"]
-    provider = cfg["provider"]
-    user_db_path: str | None = cfg.get("user_db_path")
-    return ctx, provider, user_db_path
+    return cfg["ctx"], cfg["provider"], cfg.get("user_db_path")
 
 
 async def _node_route(state: StudyAgentState, config: dict[str, Any]) -> dict[str, Any]:
@@ -698,14 +712,8 @@ async def run_study_agent_graph(
 
     ckpt_path = resolve_checkpoint_db_path(checkpoint_db_path)
     thread_id = f"{uid}:{run_uuid}"
-    cfg = {
-        "configurable": {
-            "thread_id": thread_id,
-            "ctx": ctx,
-            "provider": provider,
-            "user_db_path": user_db_path,
-        }
-    }
+    # 仅向 LangGraph 传递纯 thread_id，运行时凭据/客户端经 ContextVar 注入，确保绝不序列化进 Checkpoint
+    cfg = {"configurable": {"thread_id": thread_id}}
     initial: StudyAgentState = {
         "run_uuid": run_uuid,
         "uid": uid,
@@ -716,11 +724,15 @@ async def run_study_agent_graph(
         "force_agent": force_agent,
     }
 
-    async with AsyncSqliteSaver.from_conn_string(ckpt_path) as checkpointer:
-        await checkpointer.setup()
-        graph = build_study_state_graph().compile(checkpointer=checkpointer)
-        result = await graph.ainvoke(initial, config=cfg)
-        snapshot = await graph.aget_state(cfg)
+    token = _GRAPH_RUNTIME.set(_GraphRuntimeBundle(ctx=ctx, provider=provider, user_db_path=str(user_db_path) if user_db_path else None))
+    try:
+        async with AsyncSqliteSaver.from_conn_string(ckpt_path) as checkpointer:
+            await checkpointer.setup()
+            graph = build_study_state_graph().compile(checkpointer=checkpointer)
+            result = await graph.ainvoke(initial, config=cfg)
+            snapshot = await graph.aget_state(cfg)
+    finally:
+        _GRAPH_RUNTIME.reset(token)
 
     interrupts = []
     for task in getattr(snapshot, "tasks", ()) or ():
@@ -757,19 +769,16 @@ async def resume_study_agent_graph(
     from langgraph.types import Command
 
     ckpt_path = resolve_checkpoint_db_path(checkpoint_db_path)
-    cfg = {
-        "configurable": {
-            "thread_id": thread_id,
-            "ctx": ctx,
-            "provider": provider,
-            "user_db_path": user_db_path,
-        }
-    }
+    cfg = {"configurable": {"thread_id": thread_id}}
 
-    async with AsyncSqliteSaver.from_conn_string(ckpt_path) as checkpointer:
-        await checkpointer.setup()
-        graph = build_study_state_graph().compile(checkpointer=checkpointer)
-        result = await graph.ainvoke(Command(resume=decision), config=cfg)
+    token = _GRAPH_RUNTIME.set(_GraphRuntimeBundle(ctx=ctx, provider=provider, user_db_path=str(user_db_path) if user_db_path else None))
+    try:
+        async with AsyncSqliteSaver.from_conn_string(ckpt_path) as checkpointer:
+            await checkpointer.setup()
+            graph = build_study_state_graph().compile(checkpointer=checkpointer)
+            result = await graph.ainvoke(Command(resume=decision), config=cfg)
+    finally:
+        _GRAPH_RUNTIME.reset(token)
 
     return {
         "status": "completed",
