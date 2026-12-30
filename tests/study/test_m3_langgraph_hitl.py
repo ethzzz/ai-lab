@@ -54,6 +54,7 @@ class _FakeNotelabClient(NotelabClient):
         super().__init__(base_url="http://mock-java")
         self.cloud_raw: str = json.dumps(initial_cloud, ensure_ascii=False)
         self.push_count: int = 0
+        self.progress_calls: int = 0
 
     async def pull_memory_cloud(self, cookie: str) -> dict[str, list[dict[str, Any]]]:
         return normalize_cloud_data(self.cloud_raw)
@@ -69,6 +70,7 @@ class _FakeNotelabClient(NotelabClient):
         return True
 
     async def get_study_progress_summary(self, cookie: str, *, module_hint: str = "") -> dict[str, Any]:
+        self.progress_calls += 1
         return {
             "done_count": 12,
             "learning_count": 2,
@@ -319,6 +321,11 @@ class TestM3LangGraphAndHitl(unittest.TestCase):
                         _MockTurn(
                             tool_calls=[
                                 _MockCall(
+                                    id="call_prog_1",
+                                    name="get_my_study_progress",
+                                    arguments=json.dumps({"module_hint": "Java"}, ensure_ascii=False),
+                                ),
+                                _MockCall(
                                     id="call_fc_1",
                                     name="propose_flashcards",
                                     arguments=json.dumps(
@@ -334,7 +341,7 @@ class TestM3LangGraphAndHitl(unittest.TestCase):
                                         },
                                         ensure_ascii=False,
                                     ),
-                                )
+                                ),
                             ]
                         )
                     ]
@@ -355,6 +362,7 @@ class TestM3LangGraphAndHitl(unittest.TestCase):
                     user_db_path=user_db,
                 )
                 self.assertEqual(paused["status"], "waiting_approval")
+                self.assertEqual(fake_java.progress_calls, 1)  # 只读工具先于 interrupt 执行一次
                 self.assertEqual(fake_java.push_count, 0)  # 审批前绝对不写云端！
                 pa = paused["pending_approval"]
                 self.assertEqual(pa["action_type"], "save_flashcards")
@@ -391,6 +399,7 @@ class TestM3LangGraphAndHitl(unittest.TestCase):
                     user_db_path=user_db,
                 )
                 self.assertEqual(resumed["status"], "completed")
+                self.assertEqual(fake_java.progress_calls, 1)  # 节点拆分生效：resume 重入时绝不重复调用只读工具！
                 self.assertEqual(fake_java.push_count, 1)
                 cloud_after = json.loads(fake_java.cloud_raw)
                 keys = {key_of(it) for it in cloud_after["items"]}

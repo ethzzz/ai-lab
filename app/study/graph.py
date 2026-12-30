@@ -141,15 +141,14 @@ _GRAPH_RUNTIME: contextvars.ContextVar[_GraphRuntimeBundle | None] = contextvars
 )
 
 
-def _get_runtime(config: dict[str, Any]) -> tuple[ToolRuntimeContext, Any, str | None]:
+def _get_runtime() -> tuple[ToolRuntimeContext, Any, str | None]:
     bundle = _GRAPH_RUNTIME.get()
-    if bundle is not None:
-        return bundle.ctx, bundle.provider, bundle.user_db_path
-    cfg = config.get("configurable") or {}
-    return cfg["ctx"], cfg["provider"], cfg.get("user_db_path")
+    if bundle is None:
+        raise RuntimeError("Study Agent 运行时上下文未初始化")
+    return bundle.ctx, bundle.provider, bundle.user_db_path
 
 
-async def _node_route(state: StudyAgentState, config: dict[str, Any]) -> dict[str, Any]:
+async def _node_route(state: StudyAgentState) -> dict[str, Any]:
     q = state.get("query", "")
     intent = "agent_tools" if should_use_agent_graph(q, force_agent=bool(state.get("force_agent"))) else "rag_qa"
     return {
@@ -166,8 +165,8 @@ async def _node_route(state: StudyAgentState, config: dict[str, Any]) -> dict[st
     }
 
 
-async def _node_rewrite_and_retrieve(state: StudyAgentState, config: dict[str, Any]) -> dict[str, Any]:
-    ctx, _, _ = _get_runtime(config)
+async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
+    ctx, _, _ = _get_runtime()
     query = state["query"]
     history = state.get("history") or []
     ret: RetrievalResult = await retrieve_async(
@@ -264,8 +263,8 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState, config: dict[str, A
     }
 
 
-async def _node_agent_reason(state: StudyAgentState, config: dict[str, Any]) -> dict[str, Any]:
-    _, provider, _ = _get_runtime(config)
+async def _node_agent_reason(state: StudyAgentState) -> dict[str, Any]:
+    _, provider, _ = _get_runtime()
     steps = list(state.get("steps") or [])
     messages = list(state.get("messages") or [])
     step_count = int(state.get("step_count") or 0)
@@ -332,8 +331,8 @@ def _route_after_reason(state: StudyAgentState) -> str:
     return "approval_write_tool"
 
 
-async def _node_run_readonly_tools(state: StudyAgentState, config: dict[str, Any]) -> dict[str, Any]:
-    ctx, _, _ = _get_runtime(config)
+async def _node_run_readonly_tools(state: StudyAgentState) -> dict[str, Any]:
+    ctx, _, _ = _get_runtime()
     pending = list(state.get("pending_tool_calls") or [])
     messages = list(state.get("messages") or [])
     tool_calls_log = list(state.get("tool_calls_log") or [])
@@ -433,11 +432,11 @@ def _route_after_readonly(state: StudyAgentState) -> str:
     return "agent_reason"
 
 
-async def _node_approval_write_tool(state: StudyAgentState, config: dict[str, Any]) -> dict[str, Any]:
+async def _node_approval_write_tool(state: StudyAgentState) -> dict[str, Any]:
     """高危写工具专属节点：纯校验 → `interrupt()` 挂起落盘 → resume 后幂等 LWW 合并写云端。"""
     from langgraph.types import interrupt
 
-    ctx, _, user_db_path = _get_runtime(config)
+    ctx, _, user_db_path = _get_runtime()
     pending = list(state.get("pending_tool_calls") or [])
     messages = list(state.get("messages") or [])
     tool_calls_log = list(state.get("tool_calls_log") or [])
@@ -639,7 +638,7 @@ async def _node_approval_write_tool(state: StudyAgentState, config: dict[str, An
     }
 
 
-async def _node_finalize(state: StudyAgentState, config: dict[str, Any]) -> dict[str, Any]:
+async def _node_finalize(state: StudyAgentState) -> dict[str, Any]:
     return {"status": "completed"}
 
 
