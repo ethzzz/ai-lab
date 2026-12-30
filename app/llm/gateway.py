@@ -132,3 +132,16 @@ def get_model_provider() -> ModelGatewayProvider:
         settings.model_gateway_model,
         settings.model_gateway_timeout_sec,
     )
+
+
+@lru_cache
+def get_fast_model_provider(model_alias: str | None = None) -> ModelGatewayProvider:
+    """获取高速轻量模型客户端（如 glm-4.7-flash），用于查询改写、Listwise 精排与记忆抽取。"""
+    settings = get_settings()
+    alias = (model_alias or settings.study_fast_model or settings.model_gateway_model or DEFAULT_MODEL_ALIAS).strip()
+    return ModelGatewayProvider(
+        settings.model_gateway_base_url,
+        settings.model_gateway_project_key,
+        alias,
+        timeout_sec=20.0,
+    )

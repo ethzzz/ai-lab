@@ -124,12 +124,52 @@ export interface StudyPreset {
   category: string
   query: string
 }
+export interface StudyEvalSummary {
+  id?: number
+  dataset_version: string
+  created_at: string
+  configs_count: number
+  best_label: string
+  best_recall_at_5?: number | null
+  best_mrr?: number | null
+  best_refusal_rate?: number | null
+}
+export interface StudyEvalConfigMetrics {
+  total_cases: number
+  in_domain_cases: number
+  ood_cases: number
+  recall_at_1: number
+  recall_at_3: number
+  recall_at_5: number
+  mrr: number
+  refusal_rate: number
+  false_refusal_rate: number
+  avg_ms: number
+  by_bucket?: Record<string, { count: number; recall_at_1?: number; recall_at_5?: number; mrr?: number; refusal_rate?: number }>
+}
+export interface StudyEvalConfigRow {
+  key: string
+  label: string
+  metrics: StudyEvalConfigMetrics
+}
+export interface StudyEvalLatestResp {
+  eval: {
+    id: number
+    dataset_version: string
+    config: { kb_docs?: number; kb_chunks?: number; kb_embedded_chunks?: number; with_llm?: boolean }
+    configs: StudyEvalConfigRow[]
+    created_at: string
+  } | null
+}
+export type StudyRerankMode = 'heuristic' | 'llm'
 export interface StudyStatusResp {
   model: string
   fast_model: string
-  retrieval_mode: 'bm25' | 'hybrid'
+  retrieval_mode: 'bm25' | 'multi_rrf' | 'hybrid'
+  rerank_mode?: StudyRerankMode | string
   embed_configured: boolean
   kb: StudyKbStats
+  eval_summary?: StudyEvalSummary | null
   presets: StudyPreset[]
 }
 export interface StudyHit {
@@ -196,6 +236,8 @@ export type StudySseEvent =
   | {
       type: 'retrieval'
       mode: string
+      rerank_mode?: string
+      rewritten_query?: string
       grounded: boolean
       ms: number
       hits: StudyHit[]
@@ -207,6 +249,8 @@ export type StudySseEvent =
       run_id: string
       grounded: boolean
       retrieval_mode: string
+      rerank_mode?: string
+      rewritten_query?: string
       ttft_ms: number
       total_ms: number
       usage?: AgentUsage

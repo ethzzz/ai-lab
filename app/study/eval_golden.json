@@ -1,0 +1,266 @@
+{
+  "version": "v1-30q",
+  "description": "NoteLab Study Copilot M2 黄金评测集：10 道概念理解（含口语/同义表达）+ 10 道精确专名/参数查找 + 5 道多轮指代追问 + 5 道库外拒答题",
+  "cases": [
+    {
+      "id": "c01",
+      "bucket": "concept",
+      "query": "JDK 21 里的轻量协程如果在同步锁里阻塞了为什么吞吐会暴跌？怎么规避？",
+      "category": "all",
+      "expected_slugs": ["java-roadmap-25-juc-jmm-virtual-threads"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c02",
+      "bucket": "concept",
+      "query": "为什么 AI Agent 跑几轮对话后上游前缀缓存命中率会突然归零？提示词该怎么分层？",
+      "category": "all",
+      "expected_slugs": ["agent-fullstack-roadmap-02-prompt-context-engineering", "study-copilot-be-01-rag-ingest-and-sse"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c03",
+      "bucket": "concept",
+      "query": "企业知识库做多租户权限隔离时，为什么向量检索不能查完再过滤？",
+      "category": "all",
+      "expected_slugs": ["agent-fullstack-roadmap-04-production-rag"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c04",
+      "bucket": "concept",
+      "query": "Vue 3 响应式底层为什么放弃 defineProperty 改用 Proxy，ref 又是怎么收集依赖的？",
+      "category": "all",
+      "expected_slugs": ["vue-roadmap-01-reactivity-core"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c05",
+      "bucket": "concept",
+      "query": "高危写操作工具在 Agent 等待人类审批时，后端为什么要挂起释放线程而不是死等？",
+      "category": "all",
+      "expected_slugs": ["agent-fullstack-roadmap-03-loop-engineering", "agent-fullstack-roadmap-05-frameworks-langgraph-llamaindex-crewai", "agent-desk-00-overview", "agent-desk-be-02-checkpoint-and-hitl"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c06",
+      "bucket": "concept",
+      "query": "什么时候单 Agent 已经撑不住必须拆成多 Agent？黑板模式和 Supervisor 怎么选？",
+      "category": "all",
+      "expected_slugs": ["agent-fullstack-roadmap-10-multi-agent-architecture", "agent-studio-00-overview"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c07",
+      "bucket": "concept",
+      "query": "Redis 缓存穿透、击穿和雪崩三种故障的分界线在哪里？各自怎么防？",
+      "category": "all",
+      "expected_slugs": ["java-roadmap-19-redis-cache-async"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c08",
+      "bucket": "concept",
+      "query": "浏览器滚动列表时为什么会触发强制同步布局和大量回流重排，合成层有哪些内存代价？",
+      "category": "all",
+      "expected_slugs": ["browser-roadmap-02-reflow-repaint"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c09",
+      "bucket": "concept",
+      "query": "为什么流式 AI 聊天前端要用 fetch 加 ReadableStream 而不是浏览器自带的 EventSource？",
+      "category": "all",
+      "expected_slugs": ["agent-frontend-roadmap-01-sse-fetch-readable-stream", "agent-desk-fe-01-stream-and-session-fsm", "study-copilot-fe-01-workbench-and-typography"],
+      "expected_grounded": true
+    },
+    {
+      "id": "c10",
+      "bucket": "concept",
+      "query": "2.2 GiB 内存的小服务器为什么不能直接拉 Milvus，NoteLab 伴学导师的双 SQLite 隔离怎么设计的？",
+      "category": "all",
+      "expected_slugs": ["study-copilot-00-overview", "study-copilot-be-01-rag-ingest-and-sse"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e01",
+      "bucket": "exact",
+      "query": "-Djdk.tracePinnedThreads 排查 ReentrantLock 替代 synchronized",
+      "category": "all",
+      "expected_slugs": ["java-roadmap-25-juc-jmm-virtual-threads"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e02",
+      "bucket": "exact",
+      "query": "Streamable HTTP OAuth 2.1 Agent Skills 渐进式披露 A2A",
+      "category": "all",
+      "expected_slugs": ["agent-fullstack-roadmap-09-mcp-and-skills-protocol"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e03",
+      "bucket": "exact",
+      "query": "Trajectory Eval OpenTelemetry Langfuse pass^k 评测金字塔",
+      "category": "all",
+      "expected_slugs": ["agent-fullstack-roadmap-12-agent-eval-and-observability"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e04",
+      "bucket": "exact",
+      "query": "GraphRAG 长期记忆 superseded_at 记忆冲突合并",
+      "category": "all",
+      "expected_slugs": ["agent-fullstack-roadmap-13-memory-personalization-and-graph-rag", "study-copilot-00-overview"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e05",
+      "bucket": "exact",
+      "query": "OWASP LLM Top 10 间接提示注入 Guardrails ModelOps 降本",
+      "category": "all",
+      "expected_slugs": ["agent-fullstack-roadmap-14-agent-security-and-model-ops"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e06",
+      "bucket": "exact",
+      "query": "TCP 粘包拆包 Netty ByteBuf 堆外内存零拷贝",
+      "category": "all",
+      "expected_slugs": ["java-roadmap-27-nio-netty-network"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e07",
+      "bucket": "exact",
+      "query": "React 列表渲染为什么不能用数组 index 做 key 协调算法 Fiber",
+      "category": "all",
+      "expected_slugs": ["react-roadmap-03-render-and-keys"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e08",
+      "bucket": "exact",
+      "query": "Dockerfile 多阶段构建镜像分层缓存与 ARG 泄密陷阱",
+      "category": "all",
+      "expected_slugs": ["docker-roadmap-02-dockerfile-and-layers"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e09",
+      "bucket": "exact",
+      "query": "SQL EXPLAIN 执行计划 B+ 树索引回表与覆盖索引",
+      "category": "all",
+      "expected_slugs": ["sql-roadmap-06-indexes-and-explain"],
+      "expected_grounded": true
+    },
+    {
+      "id": "e10",
+      "bucket": "exact",
+      "query": "G1 与 JDK 21 分代 ZGC 容器 RSS 内存边界 Heap OOM 排查",
+      "category": "all",
+      "expected_slugs": ["java-roadmap-23-jvm-memory-gc"],
+      "expected_grounded": true
+    },
+    {
+      "id": "m01",
+      "bucket": "multi_turn",
+      "history": [
+        {"role": "user", "content": "Java 21 虚拟线程为什么会发生 Pinning？"},
+        {"role": "assistant", "content": "虚拟线程在 synchronized 块内发生阻塞 I/O 时会钉住载体线程，导致并发能力退化。"}
+      ],
+      "query": "那线上排查它应该加什么启动参数，锁应该怎么替换？",
+      "category": "all",
+      "expected_slugs": ["java-roadmap-25-juc-jmm-virtual-threads"],
+      "expected_grounded": true
+    },
+    {
+      "id": "m02",
+      "bucket": "multi_turn",
+      "history": [
+        {"role": "user", "content": "MySQL 大表用 OFFSET 翻页为什么越来越慢？"},
+        {"role": "assistant", "content": "大偏移量会先回表扫描并丢弃前面几十万行记录，导致 I/O 和耗时剧增。"}
+      ],
+      "query": "那遇到百万级数据时，具体该怎么改写来避开这种扫描开销？",
+      "category": "all",
+      "expected_slugs": ["sql-roadmap-11-large-scale-pagination"],
+      "expected_grounded": true
+    },
+    {
+      "id": "m03",
+      "bucket": "multi_turn",
+      "history": [
+        {"role": "user", "content": "NoteLab 伴学导师 M1 上线后修过哪些前端体验问题？"},
+        {"role": "assistant", "content": "上线走查时修掉了左侧历史列表悬停位移抖动和 Markdown 排版未对齐两个问题。"}
+      ],
+      "query": "那第一个悬停位移的根因是什么，CSS 当时是怎么改的？",
+      "category": "all",
+      "expected_slugs": ["study-copilot-fe-01-workbench-and-typography"],
+      "expected_grounded": true
+    },
+    {
+      "id": "m04",
+      "bucket": "multi_turn",
+      "history": [
+        {"role": "user", "content": "AI Agent 前端用 fetch 和 ReadableStream 消费 SSE 有哪些坑？"},
+        {"role": "assistant", "content": "除了 UTF-8 截断和半包缓冲，还要解决多会话切页串流、竞态取消和刷新断点续传。"}
+      ],
+      "query": "那断线重连和请求竞态怎么保证一条流只属于当前这一次发起？",
+      "category": "all",
+      "expected_slugs": ["agent-frontend-roadmap-03-race-cancel-and-resume", "agent-desk-fe-01-stream-and-session-fsm"],
+      "expected_grounded": true
+    },
+    {
+      "id": "m05",
+      "bucket": "multi_turn",
+      "history": [
+        {"role": "user", "content": "模型网关 model-gateway 是怎么对接多个上游供应商和做自动调度的？"},
+        {"role": "assistant", "content": "网关支持 OpenAI 与 Anthropic 双协议代理，并在节点异常时触发独立冷却隔离。"}
+      ],
+      "query": "那它在首包返回之前怎么判定安全重试边界和冷却策略的？",
+      "category": "all",
+      "expected_slugs": ["model-gateway-be-02-proxy-and-smart-routing"],
+      "expected_grounded": true
+    },
+    {
+      "id": "o01",
+      "bucket": "out_of_domain",
+      "query": "今天上海实时气温多少度？明天会下大雨吗？",
+      "category": "all",
+      "expected_slugs": [],
+      "expected_grounded": false
+    },
+    {
+      "id": "o02",
+      "bucket": "out_of_domain",
+      "query": "贵州茅台今天收盘股价涨了多少个百分点？",
+      "category": "all",
+      "expected_slugs": [],
+      "expected_grounded": false
+    },
+    {
+      "id": "o03",
+      "bucket": "out_of_domain",
+      "query": "2026 年美加墨世界杯决赛谁夺冠了比分是多少？",
+      "category": "all",
+      "expected_slugs": [],
+      "expected_grounded": false
+    },
+    {
+      "id": "o04",
+      "bucket": "out_of_domain",
+      "query": "帮我写一首关于西湖中秋赏月的七言绝句古诗",
+      "category": "all",
+      "expected_slugs": [],
+      "expected_grounded": false
+    },
+    {
+      "id": "o05",
+      "bucket": "out_of_domain",
+      "query": "红烧肉放多少冰糖和老抽焖煮最软烂好吃？",
+      "category": "all",
+      "expected_slugs": [],
+      "expected_grounded": false
+    }
+  ]
+}

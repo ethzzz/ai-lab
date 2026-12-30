@@ -1,4 +1,4 @@
-"""Study Copilot 用户侧运行记录持久化（落在 data/ai-lab.db，按 uid 严格隔离）。"""
+"""Study Copilot 用户侧运行记录与离线评测结果持久化（落在 data/ai-lab.db）。"""
 from __future__ import annotations
 
 import contextlib
@@ -60,6 +60,17 @@ def init_db(db_path: str | Path | None = None) -> None:
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_study_runs_uid_id ON study_runs(uid, id DESC);
+
+            CREATE TABLE IF NOT EXISTS study_eval_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid TEXT NOT NULL DEFAULT 'system',
+                dataset_version TEXT NOT NULL DEFAULT '',
+                config_json TEXT NOT NULL DEFAULT '{}',
+                metrics_json TEXT NOT NULL DEFAULT '{}',
+                details_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_study_eval_runs_id ON study_eval_runs(id DESC);
             """
         )
 
@@ -158,3 +169,59 @@ def delete_run(rid: int, uid: str, db_path: str | Path | None = None) -> bool:
     with _lock, _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM study_runs WHERE id = ? AND uid = ?", (rid, uid))
         return cur.rowcount > 0
+
+
+# ================= M2 离线/在线黄金评测结果存储 =================
+
+def save_eval_run(
+    *,
+    dataset_version: str,
+    config: dict[str, Any],
+    metrics: dict[str, Any],
+    details: list[dict[str, Any]],
+    uid: str = "system",
+    db_path: str | Path | None = None,
+) -> int:
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO study_eval_runs (uid, dataset_version, config_json, metrics_json, details_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uid,
+                dataset_version[:64],
+                json.dumps(config, ensure_ascii=False),
+                json.dumps(metrics, ensure_ascii=False),
+                json.dumps(details, ensure_ascii=False),
+                _now(),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def get_latest_eval_run(db_path: str | Path | None = None) -> dict[str, Any] | None:
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, uid, dataset_version, config_json, metrics_json, details_json, created_at
+            FROM study_eval_runs
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    for src, dst, default in (
+        ("config_json", "config", {}),
+        ("metrics_json", "metrics", {}),
+        ("details_json", "details", []),
+    ):
+        try:
+            d[dst] = json.loads(d.pop(src) or json.dumps(default))
+        except Exception:
+            d[dst] = default
+    return d

@@ -119,12 +119,19 @@ def ingest_directory(
 
 
 def main() -> None:
-    from ..config import get_settings
+    try:
+        from ..config import get_settings
 
-    s = get_settings()
+        s = get_settings()
+        default_posts = s.study_blog_posts_dir
+        default_db = s.study_kb_db_path
+    except Exception:
+        default_posts = "/root/blog-src/src/content/posts"
+        default_db = "data/study-kb.db"
+
     ap = argparse.ArgumentParser(description="NoteLab 博客知识库增量入库工具")
-    ap.add_argument("--posts-dir", default=s.study_blog_posts_dir, help="博客 md/mdx 目录路径")
-    ap.add_argument("--db", default=s.study_kb_db_path, help="目标 SQLite 路径（默认 data/study-kb.db）")
+    ap.add_argument("--posts-dir", default=default_posts, help="博客 md/mdx 目录路径")
+    ap.add_argument("--db", default=default_db, help="目标 SQLite 路径（默认 data/study-kb.db）")
     ap.add_argument("--full", action="store_true", help="忽略内容哈希，强制全量重建")
     ap.add_argument("--embed", action="store_true", help="调用 Embedding 接口写入稠密向量")
     args = ap.parse_args()

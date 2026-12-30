@@ -1,7 +1,10 @@
 // Study Copilot API（相对路径 api/study/...，经 nginx /ailab/ 剥离前缀命中 ai-lab :8002）。
 import { apiJson, gotoLogin } from './client'
 import type {
+  ChatMessage,
+  StudyEvalLatestResp,
   StudyHistoryItem,
+  StudyRerankMode,
   StudyRunDetail,
   StudySseEvent,
   StudyStatusResp,
@@ -9,6 +12,10 @@ import type {
 
 export function getStudyStatus(): Promise<StudyStatusResp> {
   return apiJson<StudyStatusResp>('api/study/status')
+}
+
+export function getLatestStudyEval(): Promise<StudyEvalLatestResp> {
+  return apiJson<StudyEvalLatestResp>('api/study/eval/latest')
 }
 
 export function listStudyHistory(): Promise<{ items: StudyHistoryItem[] }> {
@@ -27,6 +34,8 @@ export interface RunStudyPayload {
   query: string
   category: string
   top_k?: number
+  history?: ChatMessage[]
+  rerank_mode?: StudyRerankMode
 }
 
 /** 发起标准化 SSE 伴学问答流，逐帧回调结构化事件。 */

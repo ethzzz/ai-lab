@@ -2,19 +2,20 @@
 
 关键纪律（对照 Agent 全栈路线第 02 章）：
 - Layer 1 SYSTEM_PROMPT 完全静态（不含当前时间、不含用户变量、不含检索片段），最大化命中 Prompt Caching；
-- 检索命中的父块资料与用户问题统一放进最新的 user 消息内，并带显式边界标签与编号 `[1]`、`[2]`。
+- 多轮追问的历史摘要放在中间对话轮次（严格截断防膨胀）；
+- 检索命中的父块资料与用户最新问题统一放进最后一条 user 消息内，并带显式边界标签与编号 `[1]`、`[2]`。
 """
 from __future__ import annotations
 
 from .retriever import RetrievedHit
 
-STUDY_SYSTEM_PROMPT = """你是 Haolo Space 技术伴学导师（Study Copilot），负责基于 Haolo Space 博客知识库帮助开发者系统掌握技术原理与工程实战。
+STUDY_SYSTEM_PROMPT = """你是 NoteLab 技术伴学导师（Study Copilot），负责基于 NoteLab 博客知识库帮助开发者系统掌握技术原理与工程实战。
 
 【核心规则】
 1. 严格依据下方 `<knowledge_context>` 中的参考片段作答，严禁编造参考资料中未出现的数据、接口、命令或结论。
 2. 每引用一条关键结论、代码模式或参数建议，必须在句末使用对应的引用编号标注来源，例如 `[1]` 或 `[1][2]`；禁止编造不存在的编号。
 3. 回答结构清晰、适合学习消化：先给核心结论，再按机制/步骤展开（必要时附简洁代码或对比表），最后给 1 条实践自检建议。
-4. 如果 `<knowledge_context>` 为空或不足以回答用户问题，必须坦诚说明「当前 Haolo Space 博客知识库中未检索到与该问题直接相关的资料」，可给出建议改问的技术关键词，绝不强行编造。"""
+4. 如果 `<knowledge_context>` 为空或不足以回答用户问题，必须坦诚说明「当前 NoteLab 博客知识库中未检索到与该问题直接相关的资料」，可给出建议改问的技术关键词，绝不强行编造。"""
 
 STARTER_PRESETS: list[dict[str, str]] = [
     {
@@ -45,9 +46,23 @@ def build_rag_messages(
     hits: list[RetrievedHit],
     *,
     grounded: bool,
+    history: list[dict[str, str]] | None = None,
+    rewritten_query: str | None = None,
     max_context_chars: int = 7200,
 ) -> list[dict[str, str]]:
-    """装配静态 System + 带编号父块证据的 User 消息（受字符预算保护）。"""
+    """装配静态 System + 可选精简历史轮次 + 带编号父块证据的 User 消息（受字符预算保护）。"""
+    messages: list[dict[str, str]] = [{"role": "system", "content": STUDY_SYSTEM_PROMPT}]
+
+    # 多轮追问：仅保留最近 4 条（2 轮问答）精简摘要，防止早期长回答挤占证据预算
+    for turn in (history or [])[-4:]:
+        role = str(turn.get("role") or "")
+        content = str(turn.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            cap = 260 if role == "user" else 420
+            if len(content) > cap:
+                content = content[:cap].rstrip() + "…"
+            messages.append({"role": role, "content": content})
+
     if not grounded or not hits:
         user_content = (
             "<knowledge_context>\n"
@@ -55,16 +70,13 @@ def build_rag_messages(
             "</knowledge_context>\n\n"
             f"用户问题：{query}"
         )
-        return [
-            {"role": "system", "content": STUDY_SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
-        ]
+        messages.append({"role": "user", "content": user_content})
+        return messages
 
     blocks: list[str] = []
     used = 0
     for h in hits:
         body = h.parent_content.strip()
-        # 单条证据受预算保护，优先保留完整上下文
         remain = max_context_chars - used
         if remain < 240:
             break
@@ -78,14 +90,17 @@ def build_rag_messages(
         blocks.append(block)
         used += len(block)
 
+    rewrite_note = ""
+    if rewritten_query and rewritten_query.strip() != query.strip():
+        rewrite_note = f"（已结合上下文补全检索意图：{rewritten_query.strip()}）\n"
+
     user_content = (
         "<knowledge_context>\n"
         + "\n\n---\n\n".join(blocks)
         + "\n</knowledge_context>\n\n"
+        f"{rewrite_note}"
         f"用户问题：{query}\n"
         "请严格基于以上参考片段回答，并在对应句末用 [1]、[2] 标注引用来源。"
     )
-    return [
-        {"role": "system", "content": STUDY_SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
-    ]
+    messages.append({"role": "user", "content": user_content})
+    return messages
