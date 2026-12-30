@@ -233,14 +233,12 @@ async def llm_listwise_rerank(
     ]
 
     try:
-        provider = fast_provider
-        if provider is None:
-            from ..llm.gateway import get_fast_model_provider
+        from .rewriter import call_fast_llm
 
-            provider = get_fast_model_provider()
-        turn = await asyncio.wait_for(
-            provider.chat_with_tools(messages, enable_thinking=False),
-            timeout=timeout_sec,
+        turn = await call_fast_llm(
+            messages,
+            fast_provider=fast_provider,
+            timeout_sec=timeout_sec,
         )
         score_map = _parse_llm_scores(turn.content, len(head))
         if not score_map:

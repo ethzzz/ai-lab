@@ -214,6 +214,48 @@ def rewrite_query_sync(
     )
 
 
+_fast_cooldown_until: float = 0.0
+
+
+async def call_fast_llm(
+    messages: list[dict[str, str]],
+    *,
+    fast_provider: Any | None = None,
+    timeout_sec: float = 8.0,
+) -> Any:
+    """调用轻量快模型；遇 429/异常时触发 60s 冷却并自动容灾切主模型，避免连续撞限流。"""
+    global _fast_cooldown_until
+    if fast_provider is not None:
+        return await asyncio.wait_for(
+            fast_provider.chat_with_tools(messages, enable_thinking=False),
+            timeout=timeout_sec,
+        )
+    from ..llm.gateway import get_fast_model_provider, get_model_provider
+
+    primary = get_fast_model_provider()
+    fallback = get_model_provider()
+    now = time.monotonic()
+    if now < _fast_cooldown_until and fallback.model != primary.model:
+        return await asyncio.wait_for(
+            fallback.chat_with_tools(messages, enable_thinking=False),
+            timeout=timeout_sec + 4.0,
+        )
+    try:
+        return await asyncio.wait_for(
+            primary.chat_with_tools(messages, enable_thinking=False),
+            timeout=timeout_sec,
+        )
+    except Exception as first_err:
+        if fallback.model == primary.model:
+            raise
+        _fast_cooldown_until = time.monotonic() + 60.0
+        log.warning("快模型 %s 不可用（%s），冷却 60s 并自动容灾切主模型 %s", primary.model, first_err, fallback.model)
+        return await asyncio.wait_for(
+            fallback.chat_with_tools(messages, enable_thinking=False),
+            timeout=timeout_sec + 4.0,
+        )
+
+
 async def rewrite_query_async(
     query: str,
     history: list[dict[str, str]] | None = None,
@@ -223,7 +265,7 @@ async def rewrite_query_async(
     enable_synonym_expansion: bool = True,
     timeout_sec: float = 6.0,
 ) -> RewriteResult:
-    """异步在线查询改写：多轮追问优先调用高速轻量模型（glm-4.7-flash），超时或异常自动回落规则层。"""
+    """异步在线查询改写：多轮追问优先调用高速轻量模型（glm-4.7-flash → 容灾 ai-chat），异常自动回落规则层。"""
     t0 = time.perf_counter()
     orig = (query or "").strip()
     if not orig:
@@ -237,12 +279,6 @@ async def rewrite_query_async(
 
     if is_followup and use_llm:
         try:
-            provider = fast_provider
-            if provider is None:
-                from ..llm.gateway import get_fast_model_provider
-
-                provider = get_fast_model_provider()
-
             recent = [h for h in (history or [])[-4:] if (h.get("content") or "").strip()]
             hist_lines = []
             for item in recent:
@@ -261,9 +297,10 @@ async def rewrite_query_async(
                     ),
                 },
             ]
-            turn = await asyncio.wait_for(
-                provider.chat_with_tools(messages, enable_thinking=False),
-                timeout=timeout_sec,
+            turn = await call_fast_llm(
+                messages,
+                fast_provider=fast_provider,
+                timeout_sec=timeout_sec,
             )
             parsed_standalone, parsed_alt = _parse_rewrite_json(turn.content)
             if parsed_standalone:
