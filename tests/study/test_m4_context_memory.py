@@ -506,7 +506,7 @@ class TestM4LangGraphIntegration(unittest.TestCase):
                     usage_out: dict[str, Any] | None = None,
                     enable_thinking: bool = False,
                 ) -> TurnResult:
-                    self.seen_messages.append(messages)
+                    self.seen_messages.append([dict(m) for m in messages])
                     if tools:
                         self.seen_tool_names.append([t["function"]["name"] for t in tools])
                     if usage_out is not None:
