@@ -100,6 +100,18 @@ def init_db(db_path: str | Path | None = None) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_study_eval_runs_id ON study_eval_runs(id DESC);
 
+            CREATE TABLE IF NOT EXISTS study_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'all',
+                chapter_context_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_study_sessions_uid_upd
+                ON study_sessions(uid, updated_at DESC, id DESC);
+
             CREATE TABLE IF NOT EXISTS study_memories (
                 memory_id TEXT PRIMARY KEY,
                 uid TEXT NOT NULL,
@@ -131,9 +143,33 @@ def init_db(db_path: str | Path | None = None) -> None:
                 ("updated_at", "TEXT NOT NULL DEFAULT ''"),
                 ("cached_tokens", "INTEGER NOT NULL DEFAULT 0"),
                 ("context_stats_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("session_id", "INTEGER NOT NULL DEFAULT 0"),
             ],
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_study_runs_uuid_uid ON study_runs(run_uuid, uid)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_study_runs_session ON study_runs(uid, session_id, id ASC)")
+        # M5 平滑迁回历史记录：把早期 session_id=0 的单轮问答幂等包装成独立会话，零丢失
+        orphans = conn.execute(
+            """
+            SELECT id, uid, query, category, created_at, updated_at
+            FROM study_runs
+            WHERE session_id = 0
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        for r in orphans:
+            title = (str(r["query"] or "").strip() or "历史伴学提问")[:60]
+            created = str(r["created_at"] or _now())
+            updated = str(r["updated_at"] or created)
+            cur = conn.execute(
+                """
+                INSERT INTO study_sessions (uid, title, category, chapter_context_json, created_at, updated_at)
+                VALUES (?, ?, ?, '{}', ?, ?)
+                """,
+                (str(r["uid"] or ""), title, str(r["category"] or "all")[:80], created, updated),
+            )
+            sid = int(cur.lastrowid)
+            conn.execute("UPDATE study_runs SET session_id = ? WHERE id = ?", (sid, int(r["id"])))
 
 
 def _decode_run_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -158,6 +194,7 @@ def _decode_run_row(row: sqlite3.Row) -> dict[str, Any]:
         d["pending_approval"] = None
     d["grounded"] = bool(d.get("grounded"))
     d["version"] = int(d.get("version") or 1)
+    d["session_id"] = int(d.get("session_id") or 0)
     d["cached_tokens"] = int(d.get("cached_tokens") or (d.get("usage") or {}).get("cached_tokens") or 0)
     return d
 
@@ -179,6 +216,7 @@ def create_run(
     model: str,
     run_uuid: str = "",
     thread_id: str = "",
+    session_id: int = 0,
     tool_calls: list[dict[str, Any]] | None = None,
     quizzes: list[dict[str, Any]] | None = None,
     pending_approval: dict[str, Any] | None = None,
@@ -187,19 +225,21 @@ def create_run(
 ) -> int:
     now = _now()
     cached_tokens = int((usage or {}).get("cached_tokens") or 0)
+    sid = int(session_id or 0)
     with _lock, _connect(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO study_runs (
-                run_uuid, thread_id, uid, query, category, retrieval_mode, grounded,
+                run_uuid, thread_id, session_id, uid, query, category, retrieval_mode, grounded,
                 steps_json, citations_json, tool_calls_json, quizzes_json, pending_approval_json,
                 answer, status, version, ttft_ms, total_ms, usage_json, cached_tokens, context_stats_json,
                 model, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_uuid[:64],
                 thread_id[:96],
+                sid,
                 uid,
                 query[:1000],
                 category[:80],
@@ -222,6 +262,11 @@ def create_run(
                 now,
             ),
         )
+        if sid > 0:
+            conn.execute(
+                "UPDATE study_sessions SET updated_at = ? WHERE id = ? AND uid = ?",
+                (now, sid, uid),
+            )
         return int(cur.lastrowid)
 
 
@@ -229,7 +274,7 @@ def get_run_by_uuid(run_uuid: str, uid: str, db_path: str | Path | None = None) 
     with _lock, _connect(db_path) as conn:
         row = conn.execute(
             """
-            SELECT id, run_uuid, thread_id, uid, query, category, retrieval_mode, grounded,
+            SELECT id, run_uuid, thread_id, session_id, uid, query, category, retrieval_mode, grounded,
                    steps_json, citations_json, tool_calls_json, quizzes_json, pending_approval_json,
                    answer, status, version, ttft_ms, total_ms, usage_json, cached_tokens,
                    context_stats_json, model, created_at, updated_at
@@ -264,7 +309,7 @@ def claim_approval_resume(
             return None
         row = conn.execute(
             """
-            SELECT id, run_uuid, thread_id, uid, query, category, retrieval_mode, grounded,
+            SELECT id, run_uuid, thread_id, session_id, uid, query, category, retrieval_mode, grounded,
                    steps_json, citations_json, tool_calls_json, quizzes_json, pending_approval_json,
                    answer, status, version, ttft_ms, total_ms, usage_json, cached_tokens,
                    context_stats_json, model, created_at, updated_at
@@ -328,7 +373,7 @@ def list_runs(uid: str, limit: int = 80, db_path: str | Path | None = None) -> l
     with _lock, _connect(db_path) as conn:
         rows = conn.execute(
             """
-            SELECT id, run_uuid, query, category, retrieval_mode, grounded, status,
+            SELECT id, run_uuid, session_id, query, category, retrieval_mode, grounded, status,
                    version, ttft_ms, total_ms, cached_tokens, model, created_at
             FROM study_runs
             WHERE uid = ?
@@ -344,7 +389,7 @@ def get_run(rid: int, uid: str, db_path: str | Path | None = None) -> dict[str, 
     with _lock, _connect(db_path) as conn:
         row = conn.execute(
             """
-            SELECT id, run_uuid, thread_id, uid, query, category, retrieval_mode, grounded,
+            SELECT id, run_uuid, thread_id, session_id, uid, query, category, retrieval_mode, grounded,
                    steps_json, citations_json, tool_calls_json, quizzes_json, pending_approval_json,
                    answer, status, version, ttft_ms, total_ms, usage_json, cached_tokens,
                    context_stats_json, model, created_at, updated_at
@@ -360,6 +405,187 @@ def delete_run(rid: int, uid: str, db_path: str | Path | None = None) -> bool:
     with _lock, _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM study_runs WHERE id = ? AND uid = ?", (rid, uid))
         return cur.rowcount > 0
+
+
+# ================= M5 伴学多会话持久化（支持多轮线程回放、批量清理与章节联动） =================
+
+def _decode_session_row(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    raw_ctx = d.pop("chapter_context_json", "")
+    try:
+        parsed = json.loads(raw_ctx) if raw_ctx else {}
+        d["chapter_context"] = parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        d["chapter_context"] = {}
+    if "turns_count" in d:
+        d["turns_count"] = int(d["turns_count"] or 0)
+    if "has_pending_approval" in d:
+        d["has_pending_approval"] = bool(d["has_pending_approval"])
+    return d
+
+
+def create_session(
+    *,
+    uid: str,
+    title: str,
+    category: str = "all",
+    chapter_context: dict[str, Any] | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    init_db(db_path)
+    now = _now()
+    clean_title = (title or "").strip()[:80] or "伴学对话"
+    clean_cat = (category or "all").strip()[:80] or "all"
+    ctx_obj = {k: v for k, v in (chapter_context or {}).items() if k != "excerpt" and v}
+    with _lock, _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO study_sessions (uid, title, category, chapter_context_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (uid, clean_title, clean_cat, json.dumps(ctx_obj, ensure_ascii=False), now, now),
+        )
+        sid = int(cur.lastrowid)
+    return {
+        "id": sid,
+        "uid": uid,
+        "title": clean_title,
+        "category": clean_cat,
+        "chapter_context": ctx_obj,
+        "turns_count": 0,
+        "has_pending_approval": False,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+def get_session(session_id: int, uid: str, db_path: str | Path | None = None) -> dict[str, Any] | None:
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, uid, title, category, chapter_context_json, created_at, updated_at
+            FROM study_sessions
+            WHERE id = ? AND uid = ?
+            """,
+            (int(session_id), uid),
+        ).fetchone()
+    return _decode_session_row(row) if row is not None else None
+
+
+def touch_session(
+    session_id: int,
+    uid: str,
+    *,
+    category: str | None = None,
+    chapter_context: dict[str, Any] | None = None,
+    db_path: str | Path | None = None,
+) -> bool:
+    init_db(db_path)
+    now = _now()
+    with _lock, _connect(db_path) as conn:
+        if chapter_context:
+            ctx_obj = {k: v for k, v in chapter_context.items() if k != "excerpt" and v}
+            cur = conn.execute(
+                """
+                UPDATE study_sessions
+                SET category = COALESCE(?, category),
+                    chapter_context_json = ?,
+                    updated_at = ?
+                WHERE id = ? AND uid = ?
+                """,
+                (category[:80] if category else None, json.dumps(ctx_obj, ensure_ascii=False), now, int(session_id), uid),
+            )
+        else:
+            cur = conn.execute(
+                """
+                UPDATE study_sessions
+                SET category = COALESCE(?, category),
+                    updated_at = ?
+                WHERE id = ? AND uid = ?
+                """,
+                (category[:80] if category else None, now, int(session_id), uid),
+            )
+        return cur.rowcount > 0
+
+
+def list_sessions(uid: str, limit: int = 80, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.uid, s.title, s.category, s.chapter_context_json, s.created_at, s.updated_at,
+                   COUNT(r.id) AS turns_count,
+                   SUM(CASE WHEN r.status = 'waiting_approval' THEN 1 ELSE 0 END) AS has_pending_approval
+            FROM study_sessions s
+            LEFT JOIN study_runs r ON r.session_id = s.id AND r.uid = s.uid
+            WHERE s.uid = ?
+            GROUP BY s.id
+            ORDER BY s.updated_at DESC, s.id DESC
+            LIMIT ?
+            """,
+            (uid, max(1, min(limit, 200))),
+        ).fetchall()
+    return [_decode_session_row(r) for r in rows]
+
+
+def get_session_with_runs(session_id: int, uid: str, db_path: str | Path | None = None) -> dict[str, Any] | None:
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        srow = conn.execute(
+            """
+            SELECT id, uid, title, category, chapter_context_json, created_at, updated_at
+            FROM study_sessions
+            WHERE id = ? AND uid = ?
+            """,
+            (int(session_id), uid),
+        ).fetchone()
+        if srow is None:
+            return None
+        rrows = conn.execute(
+            """
+            SELECT id, run_uuid, thread_id, session_id, uid, query, category, retrieval_mode, grounded,
+                   steps_json, citations_json, tool_calls_json, quizzes_json, pending_approval_json,
+                   answer, status, version, ttft_ms, total_ms, usage_json, cached_tokens,
+                   context_stats_json, model, created_at, updated_at
+            FROM study_runs
+            WHERE session_id = ? AND uid = ?
+            ORDER BY id ASC
+            """,
+            (int(session_id), uid),
+        ).fetchall()
+    session = _decode_session_row(srow)
+    runs = [_decode_run_row(r) for r in rrows]
+    session["runs"] = runs
+    session["turns_count"] = len(runs)
+    session["has_pending_approval"] = any(r.get("status") == "waiting_approval" for r in runs)
+    return session
+
+
+def delete_session(session_id: int, uid: str, db_path: str | Path | None = None) -> bool:
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        conn.execute("DELETE FROM study_runs WHERE session_id = ? AND uid = ?", (int(session_id), uid))
+        cur = conn.execute("DELETE FROM study_sessions WHERE id = ? AND uid = ?", (int(session_id), uid))
+        return cur.rowcount > 0
+
+
+def batch_delete_sessions(session_ids: list[int], uid: str, db_path: str | Path | None = None) -> int:
+    init_db(db_path)
+    clean_ids = sorted({int(x) for x in session_ids if isinstance(x, int) or str(x).isdigit()})[:100]
+    if not clean_ids:
+        return 0
+    placeholders = ",".join("?" for _ in clean_ids)
+    with _lock, _connect(db_path) as conn:
+        conn.execute(
+            f"DELETE FROM study_runs WHERE uid = ? AND session_id IN ({placeholders})",
+            [uid, *clean_ids],
+        )
+        cur = conn.execute(
+            f"DELETE FROM study_sessions WHERE uid = ? AND id IN ({placeholders})",
+            [uid, *clean_ids],
+        )
+        return int(cur.rowcount)
 
 
 # ================= M3 写工具幂等执行保护 =================

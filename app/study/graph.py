@@ -29,9 +29,12 @@ from typing import Any, TypedDict
 from . import store
 from .context_manager import (
     canonical_tool_schemas,
+    enrich_query_with_chapter,
+    format_active_chapter_block,
     format_learner_memory_block,
     format_runtime_meta_tag,
     prepare_agent_messages,
+    sanitize_chapter_context,
 )
 from .memory_engine import recall_memories
 from .memory_sync import CorruptedCloudMemoryError, normalize_flashcard_drafts
@@ -80,6 +83,7 @@ class StudyAgentState(TypedDict, total=False):
     category: str
     rerank_mode: str
     history: list[dict[str, str]]
+    chapter_context: dict[str, str]
     force_agent: bool
     intent: str  # "agent_tools" | "rag_qa"
     grounded: bool
@@ -183,8 +187,10 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
     query = state["query"]
     history = state.get("history") or []
     cat_scope = state.get("category") or ctx.category
+    chapter_ctx = sanitize_chapter_context(state.get("chapter_context"))
+    retrieval_query = enrich_query_with_chapter(query, chapter_ctx) if not is_non_tech_ood(query) else query
     ret: RetrievalResult = await retrieve_async(
-        query,
+        retrieval_query,
         category=cat_scope,
         top_k=5,
         history=history,
@@ -201,7 +207,7 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
     try:
         recalled_memories = recall_memories(
             state["uid"],
-            ret.rewritten_query or query,
+            ret.rewritten_query or retrieval_query,
             category=cat_scope,
             limit=6,
             db_path=user_db_path,
@@ -211,6 +217,14 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
     mem_ms = int((time.perf_counter() - t_mem) * 1000)
 
     steps = list(state.get("steps") or [])
+    if chapter_ctx.get("chapter_title"):
+        steps.append(
+            {
+                "stage": "chapter",
+                "label": f"已联动学习中心章节：《{chapter_ctx['chapter_title']}》",
+                "ms": 0,
+            }
+        )
     if recalled_memories:
         steps.append(
             {
@@ -281,6 +295,9 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
     mem_block = format_learner_memory_block(recalled_memories)
     if mem_block:
         tail_parts.append(mem_block)
+    chapter_block = format_active_chapter_block(chapter_ctx)
+    if chapter_block:
+        tail_parts.append(chapter_block)
     tail_parts.append(f"<knowledge_context>\n{kb_text}\n</knowledge_context>")
     tail_parts.append(f"用户需求：{query}")
 
@@ -291,8 +308,9 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
         }
     )
 
+    effective_grounded = bool(ret.grounded or (chapter_ctx.get("excerpt") and ret.rewrite_reason != "ood_guard"))
     return {
-        "grounded": ret.grounded,
+        "grounded": effective_grounded,
         "retrieval_mode": ret.mode,
         "rerank_mode_used": ret.rerank_mode,
         "rewritten_query": ret.rewritten_query or query,
@@ -779,6 +797,7 @@ async def run_study_agent_graph(
     force_agent: bool,
     ctx: ToolRuntimeContext,
     provider: Any,
+    chapter_context: dict[str, str] | None = None,
     checkpoint_db_path: str | Path | None = None,
     user_db_path: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -796,6 +815,7 @@ async def run_study_agent_graph(
         "category": category,
         "rerank_mode": rerank_mode,
         "history": history,
+        "chapter_context": sanitize_chapter_context(chapter_context),
         "force_agent": force_agent,
     }
 

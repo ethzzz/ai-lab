@@ -11,6 +11,7 @@ from typing import Any
 
 from .context_manager import (
     ContextGovernanceStats,
+    format_active_chapter_block,
     format_learner_memory_block,
     format_runtime_meta_tag,
     prepare_agent_messages,
@@ -57,11 +58,12 @@ def build_rag_messages(
     history: list[dict[str, str]] | None = None,
     rewritten_query: str | None = None,
     memories: list[dict[str, Any]] | None = None,
+    chapter_context: dict[str, str] | None = None,
     category: str = "all",
     today_str: str | None = None,
     max_context_chars: int = 7200,
 ) -> list[dict[str, str]]:
-    """装配静态 System + 可选精简历史轮次 + 尾部动态元信息/长期记忆/带编号父块证据的 User 消息。"""
+    """装配静态 System + 可选精简历史轮次 + 尾部动态元信息/长期记忆/当前阅读章节/带编号父块证据的 User 消息。"""
     messages: list[dict[str, str]] = [{"role": "system", "content": STUDY_SYSTEM_PROMPT}]
 
     # 多轮追问：仅保留最近 4 条（2 轮问答）精简摘要，防止早期长回答挤占证据预算
@@ -74,14 +76,17 @@ def build_rag_messages(
                 content = content[:cap].rstrip() + "…"
             messages.append({"role": role, "content": content})
 
-    # 动态标签与学习者长期记忆统一下沉至最新 user 尾部，严禁污染 Layer 1 静态 System 前缀
+    # 动态标签、学习者长期记忆与学习中心当前章节统一下沉至最新 user 尾部，严禁污染 Layer 1 静态 System 前缀
     tail_prefix_parts: list[str] = [format_runtime_meta_tag(category=category, today_str=today_str)]
     memory_block = format_learner_memory_block(memories or [])
     if memory_block:
         tail_prefix_parts.append(memory_block)
+    chapter_block = format_active_chapter_block(chapter_context)
+    if chapter_block:
+        tail_prefix_parts.append(chapter_block)
     tail_prefix = "\n\n".join(tail_prefix_parts) + "\n\n"
 
-    if not grounded or not hits:
+    if not grounded or (not hits and not chapter_block):
         user_content = (
             f"{tail_prefix}"
             "<knowledge_context>\n"
@@ -113,14 +118,24 @@ def build_rag_messages(
     if rewritten_query and rewritten_query.strip() != query.strip():
         rewrite_note = f"（已结合上下文补全检索意图：{rewritten_query.strip()}）\n"
 
+    kb_inner = (
+        "\n\n---\n\n".join(blocks)
+        if blocks
+        else "（当前以学习中心联动章节 `<active_chapter>` 作为主要一手参考依据）"
+    )
+    cite_hint = (
+        "请严格基于以上参考片段与当前阅读章节回答，引用知识库片段时在句末用 [1]、[2] 标注来源。"
+        if blocks
+        else "请严格基于上方 `<active_chapter>` 中的当前阅读章节原文作答，避免编造未提及的结论。"
+    )
     user_content = (
         f"{tail_prefix}"
         "<knowledge_context>\n"
-        + "\n\n---\n\n".join(blocks)
+        + kb_inner
         + "\n</knowledge_context>\n\n"
         f"{rewrite_note}"
         f"用户问题：{query}\n"
-        "请严格基于以上参考片段回答，并在对应句末用 [1]、[2] 标注引用来源。"
+        f"{cite_hint}"
     )
     messages.append({"role": "user", "content": user_content})
     return messages
@@ -134,6 +149,7 @@ def build_rag_messages_with_stats(
     history: list[dict[str, str]] | None = None,
     rewritten_query: str | None = None,
     memories: list[dict[str, Any]] | None = None,
+    chapter_context: dict[str, str] | None = None,
     category: str = "all",
     today_str: str | None = None,
     max_context_chars: int = 7200,
@@ -146,6 +162,7 @@ def build_rag_messages_with_stats(
         history=history,
         rewritten_query=rewritten_query,
         memories=memories,
+        chapter_context=chapter_context,
         category=category,
         today_str=today_str,
         max_context_chars=max_context_chars,

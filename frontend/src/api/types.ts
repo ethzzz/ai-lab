@@ -233,6 +233,27 @@ export interface StudyContextStats {
   orphan_tools_removed?: number
   memories_attached?: number
 }
+export interface StudyChapterContext {
+  module_code?: string
+  module_title?: string
+  stage_name?: string
+  chapter_title?: string
+  article_url?: string
+  excerpt?: string
+}
+export interface StudySessionItem {
+  id: number
+  title: string
+  category: string
+  chapter_context?: StudyChapterContext
+  turns_count: number
+  has_pending_approval?: boolean
+  created_at: string
+  updated_at: string
+}
+export interface StudySessionDetail extends StudySessionItem {
+  runs: StudyRunDetail[]
+}
 export interface StudyStatusResp {
   model: string
   fast_model: string
@@ -288,6 +309,7 @@ export interface StudyRunDetail {
   id: number
   run_uuid?: string
   thread_id?: string
+  session_id?: number
   query: string
   category: string
   retrieval_mode: string
@@ -309,7 +331,7 @@ export interface StudyRunDetail {
   created_at: string
 }
 export type StudySseEvent =
-  | { type: 'run_started'; run_id: string; model: string; mode?: string }
+  | { type: 'run_started'; run_id: string; session_id?: number; model: string; mode?: string }
   | {
       type: 'step_status'
       stage: string
@@ -353,6 +375,7 @@ export type StudySseEvent =
       type: 'done'
       id?: number
       run_id: string
+      session_id?: number
       status?: string
       grounded: boolean
       retrieval_mode: string

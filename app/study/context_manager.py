@@ -141,6 +141,68 @@ def format_runtime_meta_tag(*, category: str = "all", today_str: str | None = No
     return f"<runtime_context date=\"{d}\" route_scope=\"{scope}\" />"
 
 
+_CHAPTER_DEICTIC_RE = re.compile(
+    r"(本节|这一节|这节|本章|这一章|这章|当前章节|上面|这段|这个示例|这里|总结一下|讲透|通俗讲|出.{0,3}题|速查卡|闪卡|考点)"
+)
+
+
+def sanitize_chapter_context(raw: Any) -> dict[str, str]:
+    """清洗来自 Haolo Space 学习中心 `/learn` 的当前章节上下文（长度封顶、防注入污染）。"""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    limits = (
+        ("module_code", 64),
+        ("module_title", 120),
+        ("stage_name", 120),
+        ("chapter_title", 160),
+        ("article_url", 320),
+        ("excerpt", 2400),
+    )
+    for key, cap in limits:
+        val = str(raw.get(key) or "").strip()
+        if val:
+            out[key] = val[:cap]
+    return out
+
+
+def format_active_chapter_block(chapter_ctx: dict[str, str] | None) -> str:
+    """将当前学习中心正在阅读的章节包装为尾部边界标签（绝不放入 Layer 1 System Prompt）。"""
+    clean = sanitize_chapter_context(chapter_ctx)
+    if not clean or not (clean.get("chapter_title") or clean.get("excerpt")):
+        return ""
+    attrs: list[str] = []
+    for k in ("module_title", "stage_name", "chapter_title", "article_url"):
+        if clean.get(k):
+            safe_v = clean[k].replace('"', "'")
+            attrs.append(f'{k}="{safe_v}"')
+    attr_str = (" " + " ".join(attrs)) if attrs else ""
+    body_lines: list[str] = [
+        "学习者当前正在 Haolo Space 学习中心阅读本章节，以下内容可视为已确认的一手原文依据："
+    ]
+    if clean.get("excerpt"):
+        body_lines.append(clean["excerpt"])
+    else:
+        body_lines.append(f"当前章节：《{clean.get('chapter_title', '')}》（请结合知识库检索结果深入解答）")
+    return f"<active_chapter{attr_str}>\n" + "\n".join(body_lines) + "\n</active_chapter>"
+
+
+def enrich_query_with_chapter(query: str, chapter_ctx: dict[str, str] | None) -> str:
+    """当用户基于正在阅读的章节使用“本节/本章/总结一下”等指代提问时，自动补全章节标题辅助检索。"""
+    q = (query or "").strip()
+    clean = sanitize_chapter_context(chapter_ctx)
+    ch = clean.get("chapter_title", "")
+    if not q or not ch:
+        return q
+    if ch.lower() in q.lower():
+        return q
+    if len(q) <= 36 or _CHAPTER_DEICTIC_RE.search(q):
+        mod = clean.get("module_title", "")
+        prefix = f"{mod} {ch}".strip() if mod and mod.lower() not in ch.lower() else ch
+        return f"{prefix}：{q}"
+    return q
+
+
 def _summarize_tool_payload(raw_content: str, tool_name: str = "") -> str:
     """为被遮蔽的早期超长工具返回提取高密度结构化摘要。"""
     orig_len = len(raw_content)

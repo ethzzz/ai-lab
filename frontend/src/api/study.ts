@@ -2,6 +2,7 @@
 import { apiJson, gotoLogin } from './client'
 import type {
   ChatMessage,
+  StudyChapterContext,
   StudyEvalLatestResp,
   StudyFlashcardDraft,
   StudyHistoryItem,
@@ -11,6 +12,8 @@ import type {
   StudyMemoryItem,
   StudyRerankMode,
   StudyRunDetail,
+  StudySessionDetail,
+  StudySessionItem,
   StudySseEvent,
   StudyStatusResp,
 } from './types'
@@ -33,6 +36,26 @@ export function getStudyHistory(id: number): Promise<StudyRunDetail> {
 
 export function deleteStudyHistory(id: number): Promise<{ ok: boolean }> {
   return apiJson<{ ok: boolean }>('api/study/history/' + id, { method: 'DELETE' })
+}
+
+export function listStudySessions(): Promise<{ items: StudySessionItem[] }> {
+  return apiJson<{ items: StudySessionItem[] }>('api/study/sessions')
+}
+
+export function getStudySession(id: number): Promise<StudySessionDetail> {
+  return apiJson<StudySessionDetail>('api/study/sessions/' + id)
+}
+
+export function deleteStudySession(id: number): Promise<{ ok: boolean }> {
+  return apiJson<{ ok: boolean }>('api/study/sessions/' + id, { method: 'DELETE' })
+}
+
+export function batchDeleteStudySessions(ids: number[]): Promise<{ ok: boolean; deleted: number }> {
+  return apiJson<{ ok: boolean; deleted: number }>('api/study/sessions/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  })
 }
 
 export function listStudyMemories(includeHistory = false): Promise<StudyMemoriesResp> {
@@ -66,6 +89,8 @@ export interface RunStudyPayload {
   query: string
   category: string
   top_k?: number
+  session_id?: number | null
+  chapter_context?: StudyChapterContext | null
   history?: ChatMessage[]
   rerank_mode?: StudyRerankMode
   agent_mode?: boolean

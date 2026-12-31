@@ -59,10 +59,16 @@ export default function AppLayout() {
   const lastViewRef = useRef<ViewKey | null>(null)
   const studyEnsureLoaded = study.ensureLoaded
   const studyReload = study.reloadHistory
+  const studyApplyDeepLink = study.applyDeepLink
   const agentEnsureTools = agent.ensureToolsLoaded
   const agentReload = agent.reloadHistory
   const resumeReload = resume.reloadHistory
   const cmdgenReload = cmdgen.reloadHistory
+  useEffect(() => {
+    if (view === 'study' && location.search) {
+      studyApplyDeepLink(location.search)
+    }
+  }, [view, location.search, studyApplyDeepLink])
   useEffect(() => {
     if (lastViewRef.current === view) return
     lastViewRef.current = view
@@ -101,16 +107,18 @@ export default function AppLayout() {
     onBatchExport: chat.onBatchExportSessions,
   }
   const studyPane: PaneProps = {
-    newLabel: '＋ 新建伴学提问',
+    newLabel: '＋ 新建伴学会话',
     onNew: study.onNew,
     items: study.history,
-    emptyText: '暂无伴学记录，点右侧示例或直接提问',
-    deleteTitle: '删除记录',
+    emptyText: '暂无伴学会话，点右侧示例或直接提问',
+    deleteTitle: '删除伴学会话',
     activeId: study.activeId,
     disabled: study.phase === 'running',
     searchable: true,
     onOpen: study.onOpenHistory,
     onDelete: study.onDeleteHistory,
+    onBatchDelete: study.onBatchDeleteHistory,
+    onBatchExport: study.onBatchExportHistory,
   }
   const agentPane: PaneProps = {
     newLabel: '＋ 新建推理',

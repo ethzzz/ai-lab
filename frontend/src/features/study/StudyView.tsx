@@ -37,6 +37,8 @@ const FEATURED_CATEGORIES = [
 ]
 
 const STAGE_LABELS: Record<string, string> = {
+  connect: '连接',
+  chapter: '章节',
   memory: '记忆',
   rewrite: '改写',
   retrieve: '检索',
@@ -288,6 +290,13 @@ function TurnAnswer({
     reason?: string,
   ) => void
 }) {
+  const [stepsOpen, setStepsOpen] = useState(false)
+  const showStepsList = turn.phase === 'running' || stepsOpen
+  const totalStepMs = useMemo(
+    () => turn.steps.reduce((acc, st) => acc + (st.ms ?? 0), 0),
+    [turn.steps],
+  )
+
   const renderedAnswer = useMemo(() => {
     if (!turn.answer) return ''
     return decorateCitations(renderMd(turn.answer), turn.hits.length)
@@ -360,17 +369,32 @@ function TurnAnswer({
         )}
       </div>
 
-      {/* 执行过程步骤时间线 */}
+      {/* 执行过程步骤时间线（运行中实时展开，完成后支持单行折叠保持多轮整洁） */}
       {turn.steps.length > 0 && (
-        <div className="st-steps">
-          {turn.steps.map((st, i) => (
-            <div key={`${st.stage}-${i}`} className="st-step-item">
-              <span className={`st-step-dot st-dot-${st.stage.split('_')[0]}`} />
-              <span className="st-step-stage">{stageLabelOf(st.stage)}</span>
-              <span className="st-step-label">{st.label}</span>
-              {st.ms !== undefined && <span className="st-step-ms">{st.ms} ms</span>}
-            </div>
-          ))}
+        <div className="st-steps" onClick={(e) => e.stopPropagation()}>
+          {turn.phase !== 'running' && (
+            <button
+              type="button"
+              className="st-steps-toggle"
+              onClick={() => setStepsOpen((v) => !v)}
+            >
+              <span>
+                ⚡ 执行轨迹 · {turn.steps.length} 步
+                {totalStepMs > 0 ? ` · ${totalStepMs} ms` : ''}
+                {turn.toolCalls.length > 0 ? ` · ${turn.toolCalls.length} 次工具` : ''}
+              </span>
+              <span className="st-steps-caret">{stepsOpen ? '收起 ▴' : '展开详情 ▾'}</span>
+            </button>
+          )}
+          {showStepsList &&
+            turn.steps.map((st, i) => (
+              <div key={`${st.stage}-${i}`} className="st-step-item">
+                <span className={`st-step-dot st-dot-${st.stage.split('_')[0]}`} />
+                <span className="st-step-stage">{stageLabelOf(st.stage)}</span>
+                <span className="st-step-label">{st.label}</span>
+                {st.ms !== undefined && <span className="st-step-ms">{st.ms} ms</span>}
+              </div>
+            ))}
         </div>
       )}
 
@@ -460,7 +484,10 @@ function TurnAnswer({
         )}
 
         {turn.phase === 'running' && !turn.answer ? (
-          <div className="st-skeleton">正在执行多路检索与伴学推理…</div>
+          <div className="st-skeleton">
+            <span className="st-live-dot" aria-hidden="true" />
+            <span>{turn.steps[turn.steps.length - 1]?.label || '正在执行多路检索与伴学推理…'}</span>
+          </div>
         ) : (
           <div
             className="st-answer-md msg msg-body"
@@ -871,9 +898,9 @@ export default function StudyView({ s, hidden }: Props) {
           {s.turns.length === 0 ? (
             <div className="st-empty">
               <div className="st-empty-icon">🧭</div>
-              <h2>Haolo Space AI 伴学导师（M4 · 上下文工程 + 长期记忆）</h2>
+              <h2>Haolo Space AI 伴学导师（M5 · 多会话 + 学习中心联动）</h2>
               <p>
-                基于 <b>{kb?.docs_count ?? 572} 篇博客教材</b>、<b>LangGraph 状态图</b> 与 <b>M4 上下文/记忆引擎</b>：支持稳定前缀 KV Cache 复用、跨会话薄弱点与讲解偏好软覆盖记忆、读取学习进度、随堂测验及 <b>HITL 人工审批写速查卡</b>。
+                基于 <b>{kb?.docs_count ?? 574} 篇博客教材</b>、<b>LangGraph 状态图</b> 与 <b>长期记忆引擎</b>：支持多轮会话切换与导出、学习中心章节上下文无缝联动、KV Cache 稳定前缀复用、随堂测验及 <b>HITL 人工审批写速查卡</b>。
               </p>
               <div className="st-presets">
                 {(s.status?.presets ?? []).map((p) => (
@@ -964,8 +991,81 @@ export default function StudyView({ s, hidden }: Props) {
         </aside>
       </div>
 
-      {/* 底部输入栏（支持多轮上下文追问提示） */}
+      {/* 底部输入栏（支持学习中心联动章节条与多轮上下文追问提示） */}
       <div className="st-composer-wrap">
+        {s.chapterContext?.chapter_title && (
+          <div className="st-chapter-banner">
+            <div className="st-chapter-main">
+              <span className="st-chapter-pill">📖 已联动学习中心</span>
+              {s.chapterContext.module_title && (
+                <span className="st-chapter-mod">{s.chapterContext.module_title}</span>
+              )}
+              <strong className="st-chapter-title" title={s.chapterContext.chapter_title}>
+                《{s.chapterContext.chapter_title}》
+              </strong>
+              {s.chapterContext.article_url && (
+                <a
+                  href={s.chapterContext.article_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="st-cite-link"
+                >
+                  原文 ↗
+                </a>
+              )}
+              <a href="/learn" className="st-chapter-back">
+                返回学习中心 ↗
+              </a>
+            </div>
+            <div className="st-chapter-actions">
+              <button
+                type="button"
+                className="st-chapter-quick"
+                disabled={running}
+                onClick={() =>
+                  void s.runQuery(
+                    `请结合《${s.chapterContext?.chapter_title}》的核心机制，用通俗对比帮我讲透重点和常见踩坑。`,
+                  )
+                }
+              >
+                💡 讲透本节
+              </button>
+              <button
+                type="button"
+                className="st-chapter-quick"
+                disabled={running}
+                onClick={() =>
+                  void s.runQuery(
+                    `围绕《${s.chapterContext?.chapter_title}》出 3 道随堂单选题考考我。`,
+                  )
+                }
+              >
+                📝 随堂 3 题
+              </button>
+              <button
+                type="button"
+                className="st-chapter-quick"
+                disabled={running}
+                onClick={() =>
+                  void s.runQuery(
+                    `把《${s.chapterContext?.chapter_title}》最值得记忆的要点提炼成 2 张速查卡，待我确认后写入速查卡库。`,
+                  )
+                }
+              >
+                🃏 提炼速查卡
+              </button>
+              <button
+                type="button"
+                className="st-chapter-close"
+                disabled={running}
+                title="解除当前章节上下文联动"
+                onClick={s.clearChapterContext}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
         {s.turns.length > 0 && (
           <div className="st-followup-bar">
             <span>
