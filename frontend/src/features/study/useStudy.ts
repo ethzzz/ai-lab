@@ -1,22 +1,29 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import {
+  createStudyMemory,
   deleteStudyHistory,
+  deleteStudyMemory,
   getLatestStudyEval,
   getStudyHistory,
   getStudyStatus,
   listStudyHistory,
+  listStudyMemories,
   streamStudyResume,
   streamStudyRun,
 } from '../../api/study'
 import type {
   AgentUsage,
   ChatMessage,
+  StudyContextStats,
   StudyEvalLatestResp,
   StudyFlashcardDraft,
   StudyHistoryItem,
   StudyHit,
+  StudyMemoryCategory,
+  StudyMemoryCounts,
+  StudyMemoryItem,
   StudyPendingApproval,
   StudyQuizCard,
   StudyRerankMode,
@@ -42,6 +49,8 @@ export interface StudyMetrics {
   ttftMs: number
   totalMs: number
   usage: AgentUsage
+  cachedTokens?: number
+  contextStats?: StudyContextStats
 }
 
 export interface StudyTurn {
@@ -77,6 +86,23 @@ export interface UseStudyResult {
   evalLoading: boolean
   evalReport: StudyEvalLatestResp['eval']
   toggleEvalPanel: () => Promise<void>
+  memoryOpen: boolean
+  memoryLoading: boolean
+  memoryBusy: boolean
+  memoryError: string
+  showSuperseded: boolean
+  memories: StudyMemoryItem[]
+  memoryCounts: StudyMemoryCounts
+  toggleMemoryPanel: () => Promise<void>
+  refreshMemories: (includeHistory?: boolean) => Promise<void>
+  setShowSuperseded: (v: boolean) => Promise<void>
+  addManualMemory: (
+    category: StudyMemoryCategory,
+    topic: string,
+    content: string,
+    importance?: number,
+  ) => Promise<boolean>
+  forgetMemory: (memoryId: string) => Promise<void>
   queryInput: string
   setQueryInput: (v: string) => void
   turns: StudyTurn[]
@@ -121,6 +147,14 @@ export function useStudy(): UseStudyResult {
   const [evalLoading, setEvalLoading] = useState<boolean>(false)
   const [evalReport, setEvalReport] = useState<StudyEvalLatestResp['eval']>(null)
 
+  const [memoryOpen, setMemoryOpen] = useState<boolean>(false)
+  const [memoryLoading, setMemoryLoading] = useState<boolean>(false)
+  const [memoryBusy, setMemoryBusy] = useState<boolean>(false)
+  const [memoryError, setMemoryError] = useState<string>('')
+  const [showSuperseded, setShowSupersededState] = useState<boolean>(false)
+  const [memories, setMemories] = useState<StudyMemoryItem[]>([])
+  const [memoryCounts, setMemoryCounts] = useState<StudyMemoryCounts>({ active: 0, superseded: 0 })
+
   const [queryInput, setQueryInput] = useState<string>('')
   const [turns, setTurns] = useState<StudyTurn[]>([])
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null)
@@ -130,8 +164,17 @@ export function useStudy(): UseStudyResult {
 
   const loadedRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
+  const memTimerRef = useRef<number | null>(null)
+  const showSupersededRef = useRef(showSuperseded)
+  showSupersededRef.current = showSuperseded
   const turnsRef = useRef<StudyTurn[]>([])
   turnsRef.current = turns
+
+  useEffect(() => {
+    return () => {
+      if (memTimerRef.current !== null) window.clearTimeout(memTimerRef.current)
+    }
+  }, [])
 
   const { items: history, reload: reloadHistory, remove } = useHistory<StudyHistoryItem>({
     list: listStudyHistory,
@@ -150,6 +193,9 @@ export function useStudy(): UseStudyResult {
       const resp = await getStudyStatus()
       loadedRef.current = true
       setStatus(resp)
+      if (resp.memories_summary) {
+        setMemoryCounts(resp.memories_summary)
+      }
       if (resp.rerank_mode === 'llm' || resp.rerank_mode === 'heuristic') {
         setRerankMode(resp.rerank_mode)
       }
@@ -158,11 +204,88 @@ export function useStudy(): UseStudyResult {
     }
   }, [])
 
+  const refreshMemories = useCallback(async (includeHistory?: boolean) => {
+    const withHistory = includeHistory ?? showSupersededRef.current
+    setMemoryLoading(true)
+    setMemoryError('')
+    try {
+      const resp = await listStudyMemories(withHistory)
+      setMemories(resp.items || [])
+      setMemoryCounts(resp.counts || { active: 0, superseded: 0 })
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setMemoryLoading(false)
+    }
+  }, [])
+
+  const toggleMemoryPanel = useCallback(async () => {
+    if (memoryOpen) {
+      setMemoryOpen(false)
+      return
+    }
+    setEvalOpen(false)
+    setMemoryOpen(true)
+    await refreshMemories(showSupersededRef.current)
+  }, [memoryOpen, refreshMemories])
+
+  const setShowSuperseded = useCallback(
+    async (v: boolean) => {
+      setShowSupersededState(v)
+      showSupersededRef.current = v
+      await refreshMemories(v)
+    },
+    [refreshMemories],
+  )
+
+  const addManualMemory = useCallback(
+    async (
+      cat: StudyMemoryCategory,
+      topic: string,
+      content: string,
+      importance = 4,
+    ): Promise<boolean> => {
+      const clean = content.trim()
+      if (!clean) return false
+      setMemoryBusy(true)
+      setMemoryError('')
+      try {
+        await createStudyMemory({ category: cat, topic: topic.trim(), content: clean, importance })
+        await refreshMemories(showSupersededRef.current)
+        return true
+      } catch (err) {
+        setMemoryError(err instanceof Error ? err.message : String(err))
+        return false
+      } finally {
+        setMemoryBusy(false)
+      }
+    },
+    [refreshMemories],
+  )
+
+  const forgetMemory = useCallback(
+    async (memoryId: string) => {
+      if (!memoryId) return
+      setMemoryBusy(true)
+      setMemoryError('')
+      try {
+        await deleteStudyMemory(memoryId)
+        await refreshMemories(showSupersededRef.current)
+      } catch (err) {
+        setMemoryError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setMemoryBusy(false)
+      }
+    },
+    [refreshMemories],
+  )
+
   const toggleEvalPanel = useCallback(async () => {
     if (evalOpen) {
       setEvalOpen(false)
       return
     }
+    setMemoryOpen(false)
     setEvalOpen(true)
     if (evalReport) return
     setEvalLoading(true)
@@ -305,11 +428,20 @@ export function useStudy(): UseStudyResult {
               ttftMs: ev.ttft_ms,
               totalMs: ev.total_ms,
               usage: ev.usage || {},
+              cachedTokens: ev.cached_tokens ?? ev.usage?.cached_tokens ?? 0,
+              contextStats: ev.context_stats,
             },
           }))
           if (ev.id) setActiveId(ev.id)
           setPhase(nextPhase)
           void reloadHistory()
+          if (nextPhase === 'done' && ev.grounded) {
+            if (memTimerRef.current !== null) window.clearTimeout(memTimerRef.current)
+            memTimerRef.current = window.setTimeout(() => {
+              memTimerRef.current = null
+              void refreshMemories(showSupersededRef.current)
+            }, 3500)
+          }
           break
         }
         case 'error':
@@ -323,7 +455,7 @@ export function useStudy(): UseStudyResult {
           break
       }
     },
-    [patchTurn, reloadHistory],
+    [patchTurn, reloadHistory, refreshMemories],
   )
 
   const runQuery = useCallback(
@@ -509,6 +641,8 @@ export function useStudy(): UseStudyResult {
           ttftMs: detail.ttft_ms,
           totalMs: detail.total_ms,
           usage: detail.usage || {},
+          cachedTokens: detail.cached_tokens ?? detail.usage?.cached_tokens ?? 0,
+          contextStats: detail.context_stats,
         },
       }
       setActiveId(detail.id)
@@ -561,6 +695,18 @@ export function useStudy(): UseStudyResult {
     evalLoading,
     evalReport,
     toggleEvalPanel,
+    memoryOpen,
+    memoryLoading,
+    memoryBusy,
+    memoryError,
+    showSuperseded,
+    memories,
+    memoryCounts,
+    toggleMemoryPanel,
+    refreshMemories,
+    setShowSuperseded,
+    addManualMemory,
+    forgetMemory,
     queryInput,
     setQueryInput,
     turns,

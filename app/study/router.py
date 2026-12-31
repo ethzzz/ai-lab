@@ -21,9 +21,11 @@ from ..config import get_settings
 from ..llm.gateway import get_model_alias, get_model_provider
 from ..security import get_c_user, guard
 from . import kb_store, store
+from .context_manager import DEFAULT_CONTEXT_BUDGET_TOKENS
 from .embeddings import EmbeddingClient
 from .graph import resume_study_agent_graph, run_study_agent_graph, should_use_agent_graph
-from .prompts import STARTER_PRESETS, build_rag_messages
+from .memory_engine import apply_memory_operations, recall_memories, schedule_memory_extraction
+from .prompts import STARTER_PRESETS, build_rag_messages_with_stats
 from .retriever import retrieve_async
 from .tools import ToolRuntimeContext
 
@@ -73,24 +75,104 @@ def _sse_frame(payload: dict[str, Any]) -> str:
 
 @router.get("/status")
 async def study_status(req: Request):
-    """返回知识库规模、当前检索/精排模式、LangGraph 能力标记、最新评测摘要与示范问题。"""
+    """返回知识库规模、当前检索/精排模式、LangGraph 与 M4 记忆能力标记、最新评测摘要与示范问题。"""
     denied = guard(req)
     if denied:
         return denied
     s = get_settings()
+    uid = get_c_user(req)
     stats = kb_store.get_stats()
     embed_ready = EmbeddingClient().is_enabled() and stats["embedded_chunks"] > 0
     latest_eval = store.get_latest_eval_run()
+    memories_summary = store.count_memories(uid) if uid else {"active": 0, "superseded": 0}
     return {
         "model": get_model_alias(),
         "fast_model": s.study_fast_model,
         "retrieval_mode": "hybrid" if embed_ready else "multi_rrf",
         "rerank_mode": s.study_rerank_mode,
         "agent_enabled": True,
+        "memory_enabled": True,
+        "context_budget_tokens": DEFAULT_CONTEXT_BUDGET_TOKENS,
+        "memories_summary": memories_summary,
         "embed_configured": EmbeddingClient().is_enabled(),
         "kb": stats,
         "eval_summary": _compact_eval_summary(latest_eval),
         "presets": STARTER_PRESETS,
+    }
+
+
+@router.get("/memories")
+async def study_memories_list(req: Request, include_history: bool = False):
+    """查询当前登录用户的学习者长期记忆（默认仅活跃记忆，可传 include_history=1 查看已覆盖历史）。"""
+    denied = guard(req)
+    if denied:
+        return denied
+    uid = get_c_user(req)
+    if uid is None:
+        return JSONResponse({"error": "需要账号登录后查看长期记忆"}, status_code=401)
+    return {
+        "items": store.list_memories(uid, include_superseded=include_history, limit=120),
+        "counts": store.count_memories(uid),
+    }
+
+
+@router.post("/memories")
+async def study_memories_create(req: Request):
+    """手动新增或更新一条学习者长期记忆（自动走同主题冲突软覆盖合并逻辑）。"""
+    denied = guard(req)
+    if denied:
+        return denied
+    uid = get_c_user(req)
+    if uid is None:
+        return JSONResponse({"error": "需要账号登录后维护长期记忆"}, status_code=401)
+    body = await req.json()
+    content = str(body.get("content") or "").strip()
+    if not content:
+        return JSONResponse({"error": "记忆内容不能为空"}, status_code=400)
+    if len(content) > 400:
+        return JSONResponse({"error": "记忆内容过长（最多 400 字）"}, status_code=400)
+    cat = str(body.get("category") or "preference").strip().lower()
+    if cat not in store.VALID_MEMORY_CATEGORIES:
+        return JSONResponse({"error": "category 必须为 weak_point / mastered / preference / goal"}, status_code=400)
+    topic = str(body.get("topic") or "").strip()[:80]
+    importance = body.get("importance", 4)
+    summary = apply_memory_operations(
+        uid,
+        [
+            {
+                "op": "ADD",
+                "category": cat,
+                "topic": topic,
+                "content": content,
+                "importance": importance,
+            }
+        ],
+        source_run_id="manual",
+    )
+    return {
+        "ok": True,
+        "summary": summary,
+        "items": store.list_memories(uid, include_superseded=False, limit=120),
+        "counts": store.count_memories(uid),
+    }
+
+
+@router.delete("/memories/{memory_id}")
+async def study_memories_delete(req: Request, memory_id: str):
+    """一键软遗忘单条活跃长期记忆（严格校验 uid 归属，保留审计轨迹）。"""
+    denied = guard(req)
+    if denied:
+        return denied
+    uid = get_c_user(req)
+    if uid is None:
+        return JSONResponse({"error": "需要账号登录后管理长期记忆"}, status_code=401)
+    ok = store.supersede_memory(memory_id, uid, superseded_by="user_forgot")
+    if not ok:
+        return JSONResponse({"error": "该长期记忆不存在、已遗忘或无权操作"}, status_code=404)
+    return {
+        "ok": True,
+        "memory_id": memory_id,
+        "counts": store.count_memories(uid),
     }
 
 
@@ -248,6 +330,8 @@ async def _stream_agent_graph_run(
         tool_calls = list(state.get("tool_calls_log") or [])
         quizzes = list(state.get("quizzes") or [])
         usage = dict(state.get("usage") or {})
+        cached_tokens = int(usage.get("cached_tokens") or 0)
+        context_stats = dict(state.get("context_stats") or {})
         retrieval_mode = str(state.get("retrieval_mode") or "multi_rrf")
         rerank_used = str(state.get("rerank_mode_used") or rerank_mode)
         rewritten_query = str(state.get("rewritten_query") or query)
@@ -332,6 +416,7 @@ async def _stream_agent_graph_run(
                 ttft_ms=total_ms,
                 total_ms=total_ms,
                 usage=usage,
+                context_stats=context_stats,
                 model=model_alias,
             )
             yield _sse_frame(
@@ -347,6 +432,8 @@ async def _stream_agent_graph_run(
                     "ttft_ms": total_ms,
                     "total_ms": total_ms,
                     "usage": usage,
+                    "cached_tokens": cached_tokens,
+                    "context_stats": context_stats,
                 }
             )
             yield "data: [DONE]\n\n"
@@ -354,7 +441,7 @@ async def _stream_agent_graph_run(
 
         answer = str(state.get("answer") or "").strip()
         if not answer and quizzes:
-            answer = f"已为你基于 NoteLab 博客原文生成 **{len(quizzes)} 道随堂自测题**，可以直接在下方卡片作答并查看详细解析。"
+            answer = f"已为你基于博客原文生成 **{len(quizzes)} 道随堂自测题**，可以直接在下方卡片作答并查看详细解析。"
         elif not answer:
             answer = "已完成工具检索与分析，如需进一步细化或生成速查卡请继续追问。"
 
@@ -376,7 +463,15 @@ async def _stream_agent_graph_run(
             ttft_ms=total_ms,
             total_ms=total_ms,
             usage=usage,
+            context_stats=context_stats,
             model=model_alias,
+        )
+        schedule_memory_extraction(
+            uid=uid,
+            query=query,
+            answer=answer,
+            category=category,
+            source_run_id=run_uuid,
         )
         yield _sse_frame(
             {
@@ -391,6 +486,8 @@ async def _stream_agent_graph_run(
                 "ttft_ms": total_ms,
                 "total_ms": total_ms,
                 "usage": usage,
+                "cached_tokens": cached_tokens,
+                "context_stats": context_stats,
             }
         )
         yield "data: [DONE]\n\n"
@@ -519,6 +616,14 @@ async def resume_study_approval(req: Request, run_uuid: str):
                 usage=usage,
                 pending_approval=None,
             )
+            if decision != "reject":
+                schedule_memory_extraction(
+                    uid=uid,
+                    query=str(claimed.get("query") or ""),
+                    answer=full_answer,
+                    category=str(claimed.get("category") or "all"),
+                    source_run_id=run_uuid,
+                )
             yield _sse_frame(
                 {
                     "type": "done",
@@ -530,6 +635,8 @@ async def resume_study_approval(req: Request, run_uuid: str):
                     "ttft_ms": int(claimed.get("ttft_ms") or 0),
                     "total_ms": total_ms,
                     "usage": usage,
+                    "cached_tokens": int(usage.get("cached_tokens") or 0),
+                    "context_stats": dict(claimed.get("context_stats") or {}),
                 }
             )
             yield "data: [DONE]\n\n"
@@ -714,15 +821,48 @@ async def _stream_fast_rag_run(
             yield "data: [DONE]\n\n"
             return
 
+        # M4：按 uid 召回学习者长期记忆并尾部注入（保护 Layer 1 KV Cache 静态前缀）
+        recalled_memories: list[dict[str, Any]] = []
+        t_mem = time.perf_counter()
+        try:
+            recalled_memories = recall_memories(
+                uid,
+                rewritten_query or query,
+                category=category,
+                limit=6,
+            )
+        except Exception as exc:
+            log.warning("快速 RAG 召回学习者长期记忆失败（已 fail-open 忽略）：%s", exc)
+        mem_ms = int((time.perf_counter() - t_mem) * 1000)
+        if recalled_memories:
+            step_mem = {
+                "stage": "memory",
+                "label": f"已挂载 {len(recalled_memories)} 条学习者长期记忆（尾部注入，保护前缀缓存）",
+                "ms": mem_ms,
+            }
+            steps.append(step_mem)
+            yield _sse_frame({"type": "step_status", **step_mem})
+
         yield _sse_frame({"type": "step_status", "stage": "generate", "label": "正在基于精排父块原文生成带引用讲解…"})
-        messages = build_rag_messages(
+        messages, ctx_stats = build_rag_messages_with_stats(
             query,
             ret.hits,
             grounded=True,
             history=history,
             rewritten_query=rewritten_query,
+            memories=recalled_memories,
+            category=category,
         )
-        prompt_text = "\n".join(m["content"] for m in messages)
+        context_stats = ctx_stats.to_dict()
+        if ctx_stats.compacted_blocks > 0:
+            step_ctx = {
+                "stage": "context",
+                "label": f"上下文治理：压缩 {ctx_stats.compacted_blocks} 个历史原子块（{ctx_stats.tokens_before} → {ctx_stats.tokens_after} tok）",
+                "ms": 0,
+            }
+            steps.append(step_ctx)
+            yield _sse_frame({"type": "step_status", **step_ctx})
+        prompt_text = "\n".join(str(m.get("content") or "") for m in messages)
 
         t_gen = time.perf_counter()
         async for delta in provider.chat_stream(messages, usage, enable_thinking=False):
@@ -735,6 +875,7 @@ async def _stream_fast_rag_run(
         total_ms = int((time.perf_counter() - t_start) * 1000)
         if not ttft_ms:
             ttft_ms = total_ms
+        cached_tokens = int((usage or {}).get("cached_tokens") or 0)
 
         step_gen = {"stage": "generate", "label": f"完成讲解生成（首字 {ttft_ms}ms · 总计 {gen_ms}ms）", "ms": gen_ms}
         steps.append(step_gen)
@@ -754,7 +895,15 @@ async def _stream_fast_rag_run(
             ttft_ms=ttft_ms,
             total_ms=total_ms,
             usage=usage,
+            context_stats=context_stats,
             model=model_alias,
+        )
+        schedule_memory_extraction(
+            uid=uid,
+            query=query,
+            answer=answer,
+            category=category,
+            source_run_id=run_uuid,
         )
         yield _sse_frame(
             {
@@ -769,6 +918,8 @@ async def _stream_fast_rag_run(
                 "ttft_ms": ttft_ms,
                 "total_ms": total_ms,
                 "usage": usage,
+                "cached_tokens": cached_tokens,
+                "context_stats": context_stats,
             }
         )
         yield "data: [DONE]\n\n"

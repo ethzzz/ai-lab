@@ -32,6 +32,7 @@ export interface AgentUsage {
   prompt_tokens?: number
   completion_tokens?: number
   total_tokens?: number
+  cached_tokens?: number
 }
 export interface AgentToolCallRecord {
   call_id: string
@@ -199,12 +200,48 @@ export interface StudyPendingApproval {
   idempotency_key: string
   items: StudyFlashcardDraft[]
 }
+export type StudyMemoryCategory = 'weak_point' | 'mastered' | 'preference' | 'goal'
+export interface StudyMemoryItem {
+  memory_id: string
+  uid?: string
+  category: StudyMemoryCategory | string
+  topic: string
+  content: string
+  importance: number
+  source_run_id: string
+  valid_from: string
+  superseded_at: string
+  superseded_by: string
+  updated_at: string
+}
+export interface StudyMemoryCounts {
+  active: number
+  superseded: number
+}
+export interface StudyMemoriesResp {
+  items: StudyMemoryItem[]
+  counts: StudyMemoryCounts
+}
+export interface StudyContextStats {
+  prefix_hash?: string
+  budget_tokens?: number
+  tokens_before?: number
+  tokens_after?: number
+  usage_ratio?: number
+  masked_observations?: number
+  compacted_blocks?: number
+  orphan_tools_removed?: number
+  memories_attached?: number
+}
 export interface StudyStatusResp {
   model: string
   fast_model: string
   retrieval_mode: 'bm25' | 'multi_rrf' | 'hybrid'
   rerank_mode?: StudyRerankMode | string
   agent_enabled?: boolean
+  memory_enabled?: boolean
+  context_budget_tokens?: number
+  memories_summary?: StudyMemoryCounts
   embed_configured: boolean
   kb: StudyKbStats
   eval_summary?: StudyEvalSummary | null
@@ -243,6 +280,7 @@ export interface StudyHistoryItem {
   version?: number
   ttft_ms: number
   total_ms: number
+  cached_tokens?: number
   model: string
   created_at: string
 }
@@ -265,6 +303,8 @@ export interface StudyRunDetail {
   ttft_ms: number
   total_ms: number
   usage: AgentUsage
+  cached_tokens?: number
+  context_stats?: StudyContextStats
   model: string
   created_at: string
 }
@@ -321,6 +361,8 @@ export type StudySseEvent =
       ttft_ms: number
       total_ms: number
       usage?: AgentUsage
+      cached_tokens?: number
+      context_stats?: StudyContextStats
     }
   | { type: 'error'; code?: string; message?: string; error?: string; retryable?: boolean }
 

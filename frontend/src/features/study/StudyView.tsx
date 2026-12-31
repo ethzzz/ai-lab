@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 
-import type { StudyFlashcardDraft, StudyPendingApproval, StudyQuizCard } from '../../api/types'
+import type {
+  StudyFlashcardDraft,
+  StudyMemoryCategory,
+  StudyPendingApproval,
+  StudyQuizCard,
+} from '../../api/types'
 import { copyText } from '../../lib/copy'
 import { renderMd } from '../../lib/markdown'
 import type { StudyTurn, UseStudyResult } from './useStudy'
@@ -32,12 +37,21 @@ const FEATURED_CATEGORIES = [
 ]
 
 const STAGE_LABELS: Record<string, string> = {
+  memory: '记忆',
   rewrite: '改写',
   retrieve: '检索',
   rerank: '精排',
+  context: '上下文',
   agent: '编排',
   approval: '审批',
   generate: '生成',
+}
+
+const MEMORY_CATEGORY_META: Record<string, { label: string; cls: string }> = {
+  weak_point: { label: '薄弱点', cls: 'is-weak' },
+  mastered: { label: '已掌握', cls: 'is-mastered' },
+  preference: { label: '学习偏好', cls: 'is-pref' },
+  goal: { label: '学习目标', cls: 'is-goal' },
 }
 
 function stageLabelOf(stage: string): string {
@@ -304,6 +318,22 @@ function TurnAnswer({
   const showRewriteBadge =
     turn.rewrittenQuery && turn.rewrittenQuery.trim() !== turn.query.trim()
 
+  const promptTokens = Number(turn.metrics?.usage?.prompt_tokens ?? 0)
+  const cachedTokens = Number(
+    turn.metrics?.cachedTokens ?? turn.metrics?.usage?.cached_tokens ?? 0,
+  )
+  const cacheHitPct =
+    promptTokens > 0 && cachedTokens > 0 ? Math.min(100, Math.round((cachedTokens / promptTokens) * 100)) : 0
+  const ctxStats = turn.metrics?.contextStats
+  const showCtxBar = Boolean(
+    cachedTokens > 0 ||
+      (ctxStats &&
+        ((ctxStats.memories_attached ?? 0) > 0 ||
+          (ctxStats.masked_observations ?? 0) > 0 ||
+          (ctxStats.compacted_blocks ?? 0) > 0 ||
+          (ctxStats.tokens_after ?? 0) > 0)),
+  )
+
   return (
     <div
       className={`st-turn ${isFocused ? 'is-focused' : ''}`}
@@ -383,9 +413,51 @@ function TurnAnswer({
               {turn.metrics.rerankMode ? ` / ${turn.metrics.rerankMode.toUpperCase()}` : ''} · 首字{' '}
               {turn.metrics.ttftMs}ms · 总计 {(turn.metrics.totalMs / 1000).toFixed(1)}s
               {turn.metrics.usage?.total_tokens ? ` · ${turn.metrics.usage.total_tokens} tok` : ''}
+              {cacheHitPct > 0 ? ` · 缓存 ${cacheHitPct}%` : ''}
             </span>
           )}
         </div>
+
+        {showCtxBar && (
+          <div className="st-ctx-bar">
+            {cachedTokens > 0 && (
+              <span
+                className="st-ctx-pill is-cache"
+                title={`网关 Prompt Cache 命中 ${cachedTokens} / ${promptTokens} prompt tokens`}
+              >
+                ⚡ 缓存命中 {cacheHitPct > 0 ? `${cacheHitPct}%` : `${cachedTokens} tok`}
+              </span>
+            )}
+            {(ctxStats?.memories_attached ?? 0) > 0 && (
+              <span className="st-ctx-pill is-mem">
+                🧠 挂载 {ctxStats?.memories_attached} 条长期记忆
+              </span>
+            )}
+            {(ctxStats?.masked_observations ?? 0) > 0 && (
+              <span className="st-ctx-pill is-gov">
+                🎭 遮蔽 {ctxStats?.masked_observations} 段旧工具
+              </span>
+            )}
+            {(ctxStats?.compacted_blocks ?? 0) > 0 && (
+              <span className="st-ctx-pill is-gov">
+                🗜️ 压缩 {ctxStats?.compacted_blocks} 个原子块
+              </span>
+            )}
+            {(ctxStats?.tokens_after ?? 0) > 0 && (
+              <span
+                className="st-ctx-pill"
+                title={
+                  ctxStats?.prefix_hash
+                    ? `Layer 1 静态前缀指纹：${ctxStats.prefix_hash}`
+                    : '上下文窗口估算占用'
+                }
+              >
+                📏 上下文 {ctxStats?.tokens_after}/{ctxStats?.budget_tokens ?? 12000} tok (
+                {Math.round((ctxStats?.usage_ratio ?? 0) * 100)}%)
+              </span>
+            )}
+          </div>
+        )}
 
         {turn.phase === 'running' && !turn.answer ? (
           <div className="st-skeleton">正在执行多路检索与伴学推理…</div>
@@ -427,6 +499,18 @@ export default function StudyView({ s, hidden }: Props) {
   const kb = s.status?.kb
   const evalSummary = s.status?.eval_summary
   const mainColRef = useRef<HTMLDivElement | null>(null)
+  const [memCat, setMemCat] = useState<StudyMemoryCategory>('preference')
+  const [memTopic, setMemTopic] = useState('')
+  const [memContent, setMemContent] = useState('')
+
+  const handleAddMemory = async () => {
+    if (!memContent.trim() || s.memoryBusy) return
+    const ok = await s.addManualMemory(memCat, memTopic, memContent, 4)
+    if (ok) {
+      setMemTopic('')
+      setMemContent('')
+    }
+  }
 
   const categoryOptions = useMemo(() => {
     const allCats = kb?.categories ?? []
@@ -538,10 +622,156 @@ export default function StudyView({ s, hidden }: Props) {
               : ''}
           </button>
 
+          <button
+            type="button"
+            className={`st-eval-btn st-mem-btn ${s.memoryOpen ? 'active' : ''}`}
+            onClick={() => void s.toggleMemoryPanel()}
+            title="管理个人长期记忆（薄弱点 / 已掌握 / 讲解偏好 / 学习目标），支持软覆盖审计与一键遗忘"
+          >
+            🧠 长期记忆
+            <span className="st-mem-count-pill">{s.memoryCounts.active}</span>
+          </button>
+
           {kb?.last_ingested_at && (
             <span className="st-meta-muted">最近同步：{kb.last_ingested_at}</span>
           )}
         </div>
+
+        {/* 可折叠 M4 学习者长期记忆管理抽屉 */}
+        {s.memoryOpen && (
+          <div className="st-mem-panel">
+            <div className="st-mem-head">
+              <div className="st-mem-head-left">
+                <span>🧠 Haolo Space 学习者长期记忆</span>
+                <span className="st-mem-stat-pill">
+                  活跃 {s.memoryCounts.active} 条 · 历史已覆盖 {s.memoryCounts.superseded} 条
+                </span>
+              </div>
+              <div className="st-mem-head-actions">
+                <label className="st-mem-toggle">
+                  <input
+                    type="checkbox"
+                    checked={s.showSuperseded}
+                    disabled={s.memoryLoading}
+                    onChange={(e) => void s.setShowSuperseded(e.target.checked)}
+                  />
+                  <span>显示已覆盖历史</span>
+                </label>
+                <button
+                  type="button"
+                  className="st-eval-close"
+                  disabled={s.memoryLoading}
+                  onClick={() => void s.refreshMemories()}
+                >
+                  刷新
+                </button>
+                <button
+                  type="button"
+                  className="st-eval-close"
+                  onClick={() => void s.toggleMemoryPanel()}
+                >
+                  收起
+                </button>
+              </div>
+            </div>
+
+            <div className="st-mem-form">
+              <select
+                className="st-mem-select"
+                aria-label="记忆分类"
+                value={memCat}
+                disabled={s.memoryBusy}
+                onChange={(e) => setMemCat(e.target.value as StudyMemoryCategory)}
+              >
+                <option value="preference">学习偏好</option>
+                <option value="weak_point">薄弱点</option>
+                <option value="mastered">已掌握</option>
+                <option value="goal">学习目标</option>
+              </select>
+              <input
+                className="st-mem-input st-mem-topic"
+                placeholder="主题词（如 AQS / Netty / 讲解风格）"
+                value={memTopic}
+                disabled={s.memoryBusy}
+                onChange={(e) => setMemTopic(e.target.value)}
+              />
+              <input
+                className="st-mem-input st-mem-content"
+                placeholder="手动补充长期记忆（同主题状态更新会自动软覆盖旧记录）…"
+                value={memContent}
+                disabled={s.memoryBusy}
+                onChange={(e) => setMemContent(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    void handleAddMemory()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="st-mem-add-btn"
+                disabled={s.memoryBusy || !memContent.trim()}
+                onClick={() => void handleAddMemory()}
+              >
+                {s.memoryBusy ? '保存中…' : '+ 记住'}
+              </button>
+            </div>
+
+            {s.memoryError && <div className="st-mem-err">⚠️ {s.memoryError}</div>}
+
+            {s.memoryLoading && s.memories.length === 0 ? (
+              <div className="st-eval-empty">正在读取你的长期记忆档案…</div>
+            ) : s.memories.length === 0 ? (
+              <div className="st-eval-empty">
+                当前还没有记录长期记忆。你在 Haolo Space 伴学问答中提到自己的薄弱点（如「我对 AQS 队列还不熟」）、已掌握进度或偏好的讲解风格时，系统会在回答结束后后台自动沉淀，也可以直接在上方手动添加。
+              </div>
+            ) : (
+              <div className="st-mem-list">
+                {s.memories.map((item) => {
+                  const meta = MEMORY_CATEGORY_META[item.category] ?? {
+                    label: item.category,
+                    cls: 'is-weak',
+                  }
+                  const isSuperseded = Boolean(item.superseded_at)
+                  return (
+                    <div
+                      key={item.memory_id}
+                      className={`st-mem-card ${isSuperseded ? 'is-superseded' : ''}`}
+                    >
+                      <div className="st-mem-card-top">
+                        <span className={`st-mem-cat ${meta.cls}`}>{meta.label}</span>
+                        {item.topic && <span className="st-mem-topic-tag">{item.topic}</span>}
+                        <span className="st-mem-imp" title="重要度 1-5">
+                          P{item.importance}
+                        </span>
+                        {isSuperseded ? (
+                          <span className="st-mem-sup-badge">
+                            {item.superseded_by === 'user_forgot' ? '已遗忘' : '已由新记忆覆盖'}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="st-mem-forget"
+                            disabled={s.memoryBusy}
+                            onClick={() => void s.forgetMemory(item.memory_id)}
+                          >
+                            遗忘
+                          </button>
+                        )}
+                      </div>
+                      <div className="st-mem-card-body">{item.content}</div>
+                      <div className="st-mem-card-meta">
+                        <span>生效：{item.valid_from}</span>
+                        {isSuperseded && <span>失效：{item.superseded_at}</span>}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 可折叠 M2 黄金评测量化对比抽屉 */}
         {s.evalOpen && (
@@ -641,9 +871,9 @@ export default function StudyView({ s, hidden }: Props) {
           {s.turns.length === 0 ? (
             <div className="st-empty">
               <div className="st-empty-icon">🧭</div>
-              <h2>NoteLab AI 伴学导师（M3 · LangGraph + HITL 跨端写闪卡）</h2>
+              <h2>Haolo Space AI 伴学导师（M4 · 上下文工程 + 长期记忆）</h2>
               <p>
-                基于 <b>{kb?.docs_count ?? 548} 篇博客教材</b> 与 <b>LangGraph 状态图</b>：支持多轮改写检索、读取你的 NoteLab 学习进度、生成交互式随堂测验，以及经 <b>人工审批 + LWW 幂等合并</b> 安全写入 SM-2 速查卡。
+                基于 <b>{kb?.docs_count ?? 572} 篇博客教材</b>、<b>LangGraph 状态图</b> 与 <b>M4 上下文/记忆引擎</b>：支持稳定前缀 KV Cache 复用、跨会话薄弱点与讲解偏好软覆盖记忆、读取学习进度、随堂测验及 <b>HITL 人工审批写速查卡</b>。
               </p>
               <div className="st-presets">
                 {(s.status?.presets ?? []).map((p) => (

@@ -7,6 +7,14 @@
 """
 from __future__ import annotations
 
+from typing import Any
+
+from .context_manager import (
+    ContextGovernanceStats,
+    format_learner_memory_block,
+    format_runtime_meta_tag,
+    prepare_agent_messages,
+)
 from .retriever import RetrievedHit
 
 STUDY_SYSTEM_PROMPT = """你是 NoteLab 技术伴学导师（Study Copilot），负责基于 NoteLab 博客知识库帮助开发者系统掌握技术原理与工程实战。
@@ -48,9 +56,12 @@ def build_rag_messages(
     grounded: bool,
     history: list[dict[str, str]] | None = None,
     rewritten_query: str | None = None,
+    memories: list[dict[str, Any]] | None = None,
+    category: str = "all",
+    today_str: str | None = None,
     max_context_chars: int = 7200,
 ) -> list[dict[str, str]]:
-    """装配静态 System + 可选精简历史轮次 + 带编号父块证据的 User 消息（受字符预算保护）。"""
+    """装配静态 System + 可选精简历史轮次 + 尾部动态元信息/长期记忆/带编号父块证据的 User 消息。"""
     messages: list[dict[str, str]] = [{"role": "system", "content": STUDY_SYSTEM_PROMPT}]
 
     # 多轮追问：仅保留最近 4 条（2 轮问答）精简摘要，防止早期长回答挤占证据预算
@@ -63,8 +74,16 @@ def build_rag_messages(
                 content = content[:cap].rstrip() + "…"
             messages.append({"role": role, "content": content})
 
+    # 动态标签与学习者长期记忆统一下沉至最新 user 尾部，严禁污染 Layer 1 静态 System 前缀
+    tail_prefix_parts: list[str] = [format_runtime_meta_tag(category=category, today_str=today_str)]
+    memory_block = format_learner_memory_block(memories or [])
+    if memory_block:
+        tail_prefix_parts.append(memory_block)
+    tail_prefix = "\n\n".join(tail_prefix_parts) + "\n\n"
+
     if not grounded or not hits:
         user_content = (
+            f"{tail_prefix}"
             "<knowledge_context>\n"
             "（未检索到与该问题高相关的博客资料）\n"
             "</knowledge_context>\n\n"
@@ -95,6 +114,7 @@ def build_rag_messages(
         rewrite_note = f"（已结合上下文补全检索意图：{rewritten_query.strip()}）\n"
 
     user_content = (
+        f"{tail_prefix}"
         "<knowledge_context>\n"
         + "\n\n---\n\n".join(blocks)
         + "\n</knowledge_context>\n\n"
@@ -104,3 +124,34 @@ def build_rag_messages(
     )
     messages.append({"role": "user", "content": user_content})
     return messages
+
+
+def build_rag_messages_with_stats(
+    query: str,
+    hits: list[RetrievedHit],
+    *,
+    grounded: bool,
+    history: list[dict[str, str]] | None = None,
+    rewritten_query: str | None = None,
+    memories: list[dict[str, Any]] | None = None,
+    category: str = "all",
+    today_str: str | None = None,
+    max_context_chars: int = 7200,
+) -> tuple[list[dict[str, Any]], ContextGovernanceStats]:
+    """装配 RAG 消息并经过 M4 上下文治理，返回消息序列与前缀指纹/Token 预算指标。"""
+    raw_messages = build_rag_messages(
+        query,
+        hits,
+        grounded=grounded,
+        history=history,
+        rewritten_query=rewritten_query,
+        memories=memories,
+        category=category,
+        today_str=today_str,
+        max_context_chars=max_context_chars,
+    )
+    return prepare_agent_messages(
+        raw_messages,
+        tools=None,
+        memories_attached=len(memories or []),
+    )

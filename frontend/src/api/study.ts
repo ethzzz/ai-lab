@@ -5,6 +5,10 @@ import type {
   StudyEvalLatestResp,
   StudyFlashcardDraft,
   StudyHistoryItem,
+  StudyMemoriesResp,
+  StudyMemoryCategory,
+  StudyMemoryCounts,
+  StudyMemoryItem,
   StudyRerankMode,
   StudyRunDetail,
   StudySseEvent,
@@ -29,6 +33,33 @@ export function getStudyHistory(id: number): Promise<StudyRunDetail> {
 
 export function deleteStudyHistory(id: number): Promise<{ ok: boolean }> {
   return apiJson<{ ok: boolean }>('api/study/history/' + id, { method: 'DELETE' })
+}
+
+export function listStudyMemories(includeHistory = false): Promise<StudyMemoriesResp> {
+  const qs = includeHistory ? '?include_history=1' : ''
+  return apiJson<StudyMemoriesResp>('api/study/memories' + qs)
+}
+
+export function createStudyMemory(payload: {
+  category: StudyMemoryCategory
+  topic: string
+  content: string
+  importance?: number
+}): Promise<{ ok: boolean; items: StudyMemoryItem[]; counts: StudyMemoryCounts }> {
+  return apiJson<{ ok: boolean; items: StudyMemoryItem[]; counts: StudyMemoryCounts }>('api/study/memories', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteStudyMemory(
+  memoryId: string,
+): Promise<{ ok: boolean; memory_id: string; counts: StudyMemoryCounts }> {
+  return apiJson<{ ok: boolean; memory_id: string; counts: StudyMemoryCounts }>(
+    `api/study/memories/${encodeURIComponent(memoryId)}`,
+    { method: 'DELETE' },
+  )
 }
 
 export interface RunStudyPayload {

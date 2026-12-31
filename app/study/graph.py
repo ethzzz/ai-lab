@@ -27,6 +27,13 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from . import store
+from .context_manager import (
+    canonical_tool_schemas,
+    format_learner_memory_block,
+    format_runtime_meta_tag,
+    prepare_agent_messages,
+)
+from .memory_engine import recall_memories
 from .memory_sync import CorruptedCloudMemoryError, normalize_flashcard_drafts
 from .notelab_client import NotelabAuthError, NotelabClient
 from .prompts import STUDY_SYSTEM_PROMPT
@@ -46,6 +53,7 @@ log = logging.getLogger("ai-lab.study.graph")
 
 MAX_AGENT_STEPS = 6
 MAX_RUN_TOKENS = 28_000
+CANONICAL_TOOL_SCHEMAS = canonical_tool_schemas(TOOL_SCHEMAS)
 
 _AGENT_INTENT_RE = re.compile(
     r"(学习进度|学到哪|进度|薄弱|下一步.{0,4}学|学习计划|复习计划|"
@@ -82,6 +90,8 @@ class StudyAgentState(TypedDict, total=False):
     steps: list[dict[str, Any]]
     citations: list[dict[str, Any]]
     parent_excerpts: list[dict[str, Any]]
+    recalled_memories: list[dict[str, Any]]
+    context_stats: dict[str, Any]
     messages: list[dict[str, Any]]
     pending_tool_calls: list[dict[str, Any]]
     tool_calls_log: list[dict[str, Any]]
@@ -125,6 +135,7 @@ def _merge_usage(acc: dict[str, int], delta: dict[str, Any]) -> dict[str, int]:
         "prompt_tokens": int(acc.get("prompt_tokens") or 0) + int(delta.get("prompt_tokens") or 0),
         "completion_tokens": int(acc.get("completion_tokens") or 0) + int(delta.get("completion_tokens") or 0),
         "total_tokens": int(acc.get("total_tokens") or 0) + int(delta.get("total_tokens") or 0),
+        "cached_tokens": int(acc.get("cached_tokens") or 0) + int(delta.get("cached_tokens") or 0),
     }
     return out
 
@@ -156,7 +167,9 @@ async def _node_route(state: StudyAgentState) -> dict[str, Any]:
         "status": "running",
         "step_count": int(state.get("step_count") or 0),
         "total_tokens": int(state.get("total_tokens") or 0),
-        "usage": dict(state.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+        "usage": dict(state.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}),
+        "recalled_memories": list(state.get("recalled_memories") or []),
+        "context_stats": dict(state.get("context_stats") or {}),
         "steps": list(state.get("steps") or []),
         "citations": list(state.get("citations") or []),
         "tool_calls_log": list(state.get("tool_calls_log") or []),
@@ -166,12 +179,13 @@ async def _node_route(state: StudyAgentState) -> dict[str, Any]:
 
 
 async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
-    ctx, _, _ = _get_runtime()
+    ctx, _, user_db_path = _get_runtime()
     query = state["query"]
     history = state.get("history") or []
+    cat_scope = state.get("category") or ctx.category
     ret: RetrievalResult = await retrieve_async(
         query,
-        category=state.get("category") or ctx.category,
+        category=cat_scope,
         top_k=5,
         history=history,
         use_llm_rewrite=True,
@@ -181,7 +195,30 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
         db_path=ctx.kb_db_path,
     )
 
+    # M4：按当前 uid 召回活跃长期记忆（fail-open，不阻塞问答主链路）
+    recalled_memories: list[dict[str, Any]] = []
+    t_mem = time.perf_counter()
+    try:
+        recalled_memories = recall_memories(
+            state["uid"],
+            ret.rewritten_query or query,
+            category=cat_scope,
+            limit=6,
+            db_path=user_db_path,
+        )
+    except Exception as exc:
+        log.warning("Agent 召回学习者长期记忆失败（已 fail-open 忽略）：%s", exc)
+    mem_ms = int((time.perf_counter() - t_mem) * 1000)
+
     steps = list(state.get("steps") or [])
+    if recalled_memories:
+        steps.append(
+            {
+                "stage": "memory",
+                "label": f"已挂载 {len(recalled_memories)} 条学习者长期记忆（尾部注入，保护前缀缓存）",
+                "ms": mem_ms,
+            }
+        )
     if ret.rewrite_reason == "ood_guard":
         steps.append(
             {
@@ -224,7 +261,7 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
         }
     )
 
-    # 构造带初始检索证据的 Agent 消息起点（Layer 1 System 保持静态）
+    # 构造带初始检索证据与尾部动态记忆的 Agent 消息起点（Layer 1 System 100% 静态）
     messages: list[dict[str, Any]] = [{"role": "system", "content": _AGENT_SYSTEM_PROMPT}]
     for h in history[-4:]:
         role = str(h.get("role") or "")
@@ -240,13 +277,17 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
     else:
         kb_text = "（首轮知识库检索未命中高相关片段；如问题涉及个人进度或需要换关键词检索，请调用对应工具）"
 
+    tail_parts: list[str] = [format_runtime_meta_tag(category=cat_scope)]
+    mem_block = format_learner_memory_block(recalled_memories)
+    if mem_block:
+        tail_parts.append(mem_block)
+    tail_parts.append(f"<knowledge_context>\n{kb_text}\n</knowledge_context>")
+    tail_parts.append(f"用户需求：{query}")
+
     messages.append(
         {
             "role": "user",
-            "content": (
-                f"<knowledge_context>\n{kb_text}\n</knowledge_context>\n\n"
-                f"用户需求：{query}"
-            ),
+            "content": "\n\n".join(tail_parts),
         }
     )
 
@@ -258,6 +299,7 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
         "best_coverage": ret.best_coverage,
         "citations": hits_dicts,
         "parent_excerpts": excerpts,
+        "recalled_memories": recalled_memories,
         "steps": steps,
         "messages": messages,
     }
@@ -266,10 +308,43 @@ async def _node_rewrite_and_retrieve(state: StudyAgentState) -> dict[str, Any]:
 async def _node_agent_reason(state: StudyAgentState) -> dict[str, Any]:
     _, provider, _ = _get_runtime()
     steps = list(state.get("steps") or [])
-    messages = list(state.get("messages") or [])
+    raw_messages = list(state.get("messages") or [])
     step_count = int(state.get("step_count") or 0)
-    usage_acc = dict(state.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+    usage_acc = dict(state.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0})
     total_tokens = int(state.get("total_tokens") or 0)
+    recalled_count = len(state.get("recalled_memories") or [])
+    prev_ctx_stats = dict(state.get("context_stats") or {})
+
+    # M4 上下文工程治理：稳定前缀 + Observation 遮蔽 + 70% 预算原子块压缩 + 零孤儿 tool 防线
+    messages, ctx_stats = prepare_agent_messages(
+        raw_messages,
+        tools=CANONICAL_TOOL_SCHEMAS,
+        memories_attached=recalled_count,
+    )
+    merged_ctx_stats = ctx_stats.to_dict()
+    merged_ctx_stats["masked_observations"] = (
+        int(prev_ctx_stats.get("masked_observations") or 0) + ctx_stats.masked_observations
+    )
+    merged_ctx_stats["compacted_blocks"] = (
+        int(prev_ctx_stats.get("compacted_blocks") or 0) + ctx_stats.compacted_blocks
+    )
+    merged_ctx_stats["orphan_tools_removed"] = (
+        int(prev_ctx_stats.get("orphan_tools_removed") or 0) + ctx_stats.orphan_tools_removed
+    )
+
+    if ctx_stats.masked_observations > 0 or ctx_stats.compacted_blocks > 0:
+        gov_parts: list[str] = []
+        if ctx_stats.masked_observations > 0:
+            gov_parts.append(f"遮蔽 {ctx_stats.masked_observations} 段旧工具输出")
+        if ctx_stats.compacted_blocks > 0:
+            gov_parts.append(f"压缩 {ctx_stats.compacted_blocks} 个历史原子块")
+        steps.append(
+            {
+                "stage": "context",
+                "label": f"上下文治理：{' · '.join(gov_parts)}（{ctx_stats.tokens_before} → {ctx_stats.tokens_after} tok）",
+                "ms": 0,
+            }
+        )
 
     # 预算硬熔断：达到最大步数或 Token 上限时禁止继续调工具，强制收口总结
     budget_hit = step_count >= MAX_AGENT_STEPS or total_tokens >= MAX_RUN_TOKENS
@@ -286,7 +361,7 @@ async def _node_agent_reason(state: StudyAgentState) -> dict[str, Any]:
     else:
         turn = await provider.chat_with_tools(
             messages,
-            tools=TOOL_SCHEMAS,
+            tools=CANONICAL_TOOL_SCHEMAS,
             tool_choice="auto",
             usage_out=step_usage,
             enable_thinking=False,
@@ -315,6 +390,7 @@ async def _node_agent_reason(state: StudyAgentState) -> dict[str, Any]:
         "step_count": next_step,
         "usage": usage_acc,
         "total_tokens": total_tokens,
+        "context_stats": merged_ctx_stats,
         "steps": steps,
         "answer": (turn.content or "").strip() if not pending_calls else state.get("answer", ""),
     }

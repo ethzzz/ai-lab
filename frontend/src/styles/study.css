@@ -492,6 +492,14 @@
   background: #8b5cf6;
 }
 
+.st-dot-memory {
+  background: #ec4899;
+}
+
+.st-dot-context {
+  background: #14b8a6;
+}
+
 .st-dot-rerank {
   background: #10b981;
 }
@@ -851,6 +859,7 @@
 .st-step-ms {
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-error {
@@ -887,6 +896,303 @@
 .st-metrics {
   font-family: var(--font-mono);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ===== M4 长期记忆管理抽屉 & 上下文工程监控条 ===== */
+
+.st-mem-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.st-mem-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--user-bg);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-mem-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.st-mem-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.st-mem-head-left,
+.st-mem-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.st-mem-stat-pill {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-mem-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.st-mem-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.st-mem-select,
+.st-mem-input {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.st-mem-select:focus,
+.st-mem-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.st-mem-topic {
+  width: 170px;
+}
+
+.st-mem-content {
+  flex: 1;
+  min-width: 220px;
+}
+
+.st-mem-add-btn {
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.st-mem-add-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.st-mem-err {
+  font-size: 12px;
+  color: #ef4444;
+}
+
+.st-mem-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 8px;
+  max-height: 230px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+
+.st-mem-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.st-mem-card.is-superseded {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+.st-mem-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.st-mem-cat {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.st-mem-cat.is-weak {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+}
+
+.st-mem-cat.is-mastered {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+}
+
+.st-mem-cat.is-pref {
+  background: rgba(139, 92, 246, 0.16);
+  color: #7c3aed;
+}
+
+.st-mem-cat.is-goal {
+  background: rgba(14, 165, 233, 0.16);
+  color: #0284c7;
+}
+
+.st-mem-topic-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 6px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-mem-imp {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-mem-sup-badge {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+
+.st-mem-forget {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.st-mem-forget:hover:not(:disabled) {
+  border-color: #ef4444;
+  color: #ef4444;
+}
+
+.st-mem-card-body {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.st-mem-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-ctx-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -6px 0 12px;
+}
+
+.st-ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.st-ctx-pill.is-cache {
+  color: #059669;
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.st-ctx-pill.is-mem {
+  color: #db2777;
+  border-color: rgba(236, 72, 153, 0.32);
+  background: rgba(236, 72, 153, 0.08);
+}
+
+.st-ctx-pill.is-gov {
+  color: #0d9488;
+  border-color: rgba(20, 184, 166, 0.35);
+  background: rgba(20, 184, 166, 0.08);
 }
 
 .st-skeleton {

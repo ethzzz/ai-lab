@@ -110,12 +110,31 @@ def _options(enable_thinking: bool) -> dict[str, Any]:
     return {} if enable_thinking else {"extra_body": {"enable_thinking": False}}
 
 
+def _extract_cached_tokens(usage: CompletionUsage) -> int:
+    """兼容 OpenAI (`prompt_tokens_details.cached_tokens`) 与 DeepSeek (`prompt_cache_hit_tokens`)。"""
+    details = getattr(usage, "prompt_tokens_details", None)
+    if details is not None:
+        val = getattr(details, "cached_tokens", None)
+        if val is None and isinstance(details, dict):
+            val = details.get("cached_tokens")
+        if val:
+            return int(val)
+    extra = getattr(usage, "model_extra", None)
+    if isinstance(extra, dict):
+        hit = extra.get("prompt_cache_hit_tokens") or extra.get("cached_tokens")
+        if hit:
+            return int(hit)
+    direct = getattr(usage, "prompt_cache_hit_tokens", None)
+    return int(direct) if direct else 0
+
+
 def _record_usage(usage: CompletionUsage | None, output: dict | None) -> None:
     if usage is not None and output is not None:
         output.update(
             prompt_tokens=usage.prompt_tokens or 0,
             completion_tokens=usage.completion_tokens or 0,
             total_tokens=usage.total_tokens or 0,
+            cached_tokens=_extract_cached_tokens(usage),
         )
 
 
