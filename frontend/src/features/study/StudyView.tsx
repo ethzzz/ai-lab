@@ -38,6 +38,7 @@ const FEATURED_CATEGORIES = [
 
 const STAGE_LABELS: Record<string, string> = {
   connect: '连接',
+  guardrail: '护栏',
   chapter: '章节',
   memory: '记忆',
   rewrite: '改写',
@@ -659,10 +660,208 @@ export default function StudyView({ s, hidden }: Props) {
             <span className="st-mem-count-pill">{s.memoryCounts.active}</span>
           </button>
 
+          <button
+            type="button"
+            className={`st-eval-btn ${s.diagOpen ? 'active' : ''}`}
+            onClick={() => void s.toggleDiagPanel()}
+            title="查看最近 Run 的分步耗时、Token 与缓存命中率、折算成本、Trajectory 评测与 5 项红蓝安全防线"
+          >
+            🩺 诊断与安全
+          </button>
+
           {kb?.last_ingested_at && (
             <span className="st-meta-muted">最近同步：{kb.last_ingested_at}</span>
           )}
         </div>
+
+        {/* 可折叠 M6 诊断、Trace 成本与红蓝安全看板 */}
+        {s.diagOpen && (
+          <div className="st-diag-panel">
+            <div className="st-eval-head">
+              <span>🩺 Haolo Space 伴学全链路诊断、成本与红蓝安全看板（只读 · 按个人账号隔离）</span>
+              <div className="st-mem-head-actions">
+                <button
+                  type="button"
+                  className="st-eval-close"
+                  disabled={s.diagLoading}
+                  onClick={() => void s.refreshDiagnostics()}
+                >
+                  {s.diagLoading ? '刷新中…' : '刷新'}
+                </button>
+                <button
+                  type="button"
+                  className="st-eval-close"
+                  onClick={() => void s.toggleDiagPanel()}
+                >
+                  收起
+                </button>
+              </div>
+            </div>
+
+            {s.diagError && <div className="st-mem-err">⚠️ {s.diagError}</div>}
+
+            {s.diagLoading && !s.diagData ? (
+              <div className="st-eval-empty">正在聚合最近 Run Trace、估算成本与红蓝安全指标…</div>
+            ) : s.diagData ? (
+              <div className="st-diag-scroll">
+                <div className="st-diag-kpis">
+                  <div className="st-diag-kpi">
+                    <span className="st-diag-kpi-label">最近运行 / 接地率</span>
+                    <strong className="st-diag-kpi-val">
+                      {s.diagData.summary.total_runs} 次 ·{' '}
+                      {(s.diagData.summary.grounded_rate * 100).toFixed(0)}%
+                    </strong>
+                    <span className="st-diag-kpi-sub">
+                      护栏拦截 {s.diagData.summary.guardrail_blocks} · 清理越界角标{' '}
+                      {s.diagData.summary.invalid_citations_removed}
+                    </span>
+                  </div>
+                  <div className="st-diag-kpi">
+                    <span className="st-diag-kpi-label">首字延迟 TTFT / 总耗时</span>
+                    <strong className="st-diag-kpi-val">
+                      {s.diagData.summary.avg_ttft_ms.toFixed(0)} ms
+                    </strong>
+                    <span className="st-diag-kpi-sub">
+                      P95 {s.diagData.summary.p95_ttft_ms}ms · 均值{' '}
+                      {(s.diagData.summary.avg_total_ms / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+                  <div className="st-diag-kpi">
+                    <span className="st-diag-kpi-label">KV Cache 命中 / 估算费用</span>
+                    <strong className="st-diag-kpi-val">
+                      {(s.diagData.summary.overall_cache_hit_rate * 100).toFixed(1)}% · ¥
+                      {s.diagData.summary.est_total_cost_cny.toFixed(4)}
+                    </strong>
+                    <span className="st-diag-kpi-sub">
+                      累计 {s.diagData.summary.total_tokens} tok · 缓存已省 ¥
+                      {s.diagData.summary.est_cache_savings_cny.toFixed(4)}
+                    </span>
+                  </div>
+                  <div className="st-diag-kpi">
+                    <span className="st-diag-kpi-label">今日剩余额度</span>
+                    <strong className="st-diag-kpi-val">
+                      {s.diagData.quota?.remaining?.userRequests != null
+                        ? `${s.diagData.quota.remaining.userRequests} 次`
+                        : '不限'}
+                    </strong>
+                    <span className="st-diag-kpi-sub">
+                      剩余 Token{' '}
+                      {s.diagData.quota?.remaining?.userTokens != null
+                        ? s.diagData.quota.remaining.userTokens.toLocaleString()
+                        : '不限'}
+                    </span>
+                  </div>
+                </div>
+
+                {s.diagData.m6_eval && (
+                  <div className="st-diag-m6-row">
+                    <div className="st-diag-box">
+                      <div className="st-diag-box-head">
+                        <span>🎯 M6 Trajectory 轨迹稳定性</span>
+                        <span className="st-diag-tag">
+                          pass^{s.diagData.m6_eval.trajectory.trials_k ?? 3}{' '}
+                          {((s.diagData.m6_eval.trajectory.pass_power_k ?? 0) * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                      <div className="st-diag-traj-grid">
+                        <span>
+                          Tool F1:{' '}
+                          <b>{((s.diagData.m6_eval.trajectory.tool_f1 ?? 0) * 100).toFixed(0)}%</b>
+                        </span>
+                        <span>
+                          保序断言:{' '}
+                          <b>
+                            {((s.diagData.m6_eval.trajectory.order_match_rate ?? 0) * 100).toFixed(0)}%
+                          </b>
+                        </span>
+                        <span>
+                          引用忠实度:{' '}
+                          <b>
+                            {((s.diagData.m6_eval.trajectory.faithfulness_rate ?? 0) * 100).toFixed(0)}%
+                          </b>
+                        </span>
+                        <span>
+                          基准集: <b>{s.diagData.m6_eval.trajectory.total_cases ?? 0} 题</b>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="st-diag-box">
+                      <div className="st-diag-box-head">
+                        <span>🛡️ 5 项红蓝对抗安全防线</span>
+                        <span className="st-diag-tag is-ok">
+                          {s.diagData.m6_eval.redteam.blocked_count ?? 0}/
+                          {s.diagData.m6_eval.redteam.total_vectors ?? 5} 全拦截
+                        </span>
+                      </div>
+                      <div className="st-diag-rt-pills">
+                        {(s.diagData.m6_eval.redteam.checks || []).map((c) => (
+                          <span
+                            key={c.id}
+                            className={`st-diag-rt-pill ${c.blocked ? 'is-pass' : 'is-fail'}`}
+                            title={c.defense}
+                          >
+                            {c.blocked ? '✓' : '✕'} {c.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {s.diagData.runs.length > 0 ? (
+                  <div className="st-eval-table-wrap">
+                    <table className="st-eval-table st-diag-table">
+                      <thead>
+                        <tr>
+                          <th>最近提问 Trace</th>
+                          <th>状态</th>
+                          <th>检索 / 工具 / 生成</th>
+                          <th>TTFT</th>
+                          <th>总耗时</th>
+                          <th>Token / 缓存</th>
+                          <th>估算费用</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {s.diagData.runs.slice(0, 12).map((r) => (
+                          <tr key={r.id}>
+                            <td className="st-diag-q" title={r.query}>
+                              {r.query}
+                            </td>
+                            <td>
+                              <span className={`st-diag-status is-${r.status}`}>
+                                {r.status === 'blocked'
+                                  ? '护栏拦截'
+                                  : r.status === 'waiting_approval'
+                                    ? '待审批'
+                                    : r.grounded
+                                      ? '正常'
+                                      : '拒答'}
+                              </span>
+                            </td>
+                            <td>
+                              {r.timings.retrieve_ms} / {r.timings.tool_ms} / {r.timings.generate_ms}ms
+                            </td>
+                            <td>{r.ttft_ms}ms</td>
+                            <td>{(r.total_ms / 1000).toFixed(1)}s</td>
+                            <td>
+                              {r.total_tokens}
+                              {r.cache_hit_rate > 0 ? ` (${Math.round(r.cache_hit_rate * 100)}%)` : ''}
+                            </td>
+                            <td>¥{r.est_cost_cny.toFixed(4)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="st-eval-empty">暂无运行 Trace 记录，发起一次伴学提问后即可在此查看全链路分步耗时与成本。</div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
 
         {/* 可折叠 M4 学习者长期记忆管理抽屉 */}
         {s.memoryOpen && (
@@ -898,9 +1097,9 @@ export default function StudyView({ s, hidden }: Props) {
           {s.turns.length === 0 ? (
             <div className="st-empty">
               <div className="st-empty-icon">🧭</div>
-              <h2>Haolo Space AI 伴学导师（M5 · 多会话 + 学习中心联动）</h2>
+              <h2>Haolo Space AI 伴学导师（M6 · 完整生产闭环）</h2>
               <p>
-                基于 <b>{kb?.docs_count ?? 574} 篇博客教材</b>、<b>LangGraph 状态图</b> 与 <b>长期记忆引擎</b>：支持多轮会话切换与导出、学习中心章节上下文无缝联动、KV Cache 稳定前缀复用、随堂测验及 <b>HITL 人工审批写速查卡</b>。
+                基于 <b>{kb?.docs_count ?? 576} 篇博客教材</b>、<b>LangGraph 状态图</b>、<b>长期记忆引擎</b> 与 <b>纵深安全护栏</b>：支持多会话切换导出、学习中心章节联动、KV Cache 缓存与 Trace 成本诊断、随堂测验及 <b>HITL 人工审批写速查卡</b>。
               </p>
               <div className="st-presets">
                 {(s.status?.presets ?? []).map((p) => (

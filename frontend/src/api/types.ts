@@ -232,6 +232,102 @@ export interface StudyContextStats {
   compacted_blocks?: number
   orphan_tools_removed?: number
   memories_attached?: number
+  guardrail_reason?: string
+  citation_audit?: {
+    max_ref?: number
+    total_refs?: number
+    valid_refs?: number
+    invalid_refs_removed?: number[]
+    faithfulness_ok?: boolean
+  }
+}
+export interface StudyDiagSummary {
+  total_runs: number
+  grounded_rate: number
+  guardrail_blocks: number
+  invalid_citations_removed: number
+  avg_ttft_ms: number
+  p95_ttft_ms: number
+  avg_total_ms: number
+  total_prompt_tokens: number
+  total_cached_tokens: number
+  total_completion_tokens: number
+  total_tokens: number
+  overall_cache_hit_rate: number
+  est_total_cost_cny: number
+  est_cache_savings_cny: number
+}
+export interface StudyDiagTraceRow {
+  id: number
+  run_uuid: string
+  session_id: number
+  query: string
+  category: string
+  retrieval_mode: string
+  status: string
+  grounded: boolean
+  ttft_ms: number
+  total_ms: number
+  timings: { retrieve_ms: number; tool_ms: number; generate_ms: number; other_ms: number }
+  prompt_tokens: number
+  cached_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  cache_hit_rate: number
+  est_cost_cny: number
+  memories_attached: number
+  masked_observations: number
+  compacted_blocks: number
+  invalid_citations_removed: number
+  guardrail_reason: string
+  tools: string[]
+  created_at: string
+}
+export interface StudyDiagM6Eval {
+  id: number
+  dataset_version: string
+  created_at: string
+  trajectory: {
+    total_cases?: number
+    trials_k?: number
+    tool_f1?: number
+    order_match_rate?: number
+    faithfulness_rate?: number
+    pass_power_k?: number
+  }
+  redteam: {
+    total_vectors?: number
+    blocked_count?: number
+    block_rate?: number
+    all_blocked?: boolean
+    checks?: Array<{ id: string; name: string; blocked: boolean; defense: string }>
+  }
+}
+export interface StudyDiagnosticsResp {
+  summary: StudyDiagSummary
+  quota?: {
+    day?: string
+    remaining?: {
+      userRequests?: number | null
+      userTokens?: number | null
+    }
+    limits?: {
+      requestsPerUser?: number
+      tokensPerUser?: number
+    }
+  } | null
+  runs: StudyDiagTraceRow[]
+  rag_eval_trend: Array<{
+    id: number
+    dataset_version: string
+    created_at: string
+    best_label: string
+    recall_at_5?: number | null
+    mrr?: number | null
+    refusal_rate?: number | null
+    avg_ms?: number | null
+  }>
+  m6_eval: StudyDiagM6Eval | null
 }
 export interface StudyChapterContext {
   module_code?: string

@@ -7,6 +7,7 @@ import {
   deleteStudyMemory,
   deleteStudySession,
   getLatestStudyEval,
+  getStudyDiagnostics,
   getStudySession,
   getStudyStatus,
   listStudyMemories,
@@ -19,6 +20,7 @@ import type {
   ChatMessage,
   StudyChapterContext,
   StudyContextStats,
+  StudyDiagnosticsResp,
   StudyEvalLatestResp,
   StudyFlashcardDraft,
   StudyHit,
@@ -89,6 +91,12 @@ export interface UseStudyResult {
   evalLoading: boolean
   evalReport: StudyEvalLatestResp['eval']
   toggleEvalPanel: () => Promise<void>
+  diagOpen: boolean
+  diagLoading: boolean
+  diagError: string
+  diagData: StudyDiagnosticsResp | null
+  toggleDiagPanel: () => Promise<void>
+  refreshDiagnostics: () => Promise<void>
   memoryOpen: boolean
   memoryLoading: boolean
   memoryBusy: boolean
@@ -192,6 +200,11 @@ export function useStudy(): UseStudyResult {
   const [evalLoading, setEvalLoading] = useState<boolean>(false)
   const [evalReport, setEvalReport] = useState<StudyEvalLatestResp['eval']>(null)
 
+  const [diagOpen, setDiagOpen] = useState<boolean>(false)
+  const [diagLoading, setDiagLoading] = useState<boolean>(false)
+  const [diagError, setDiagError] = useState<string>('')
+  const [diagData, setDiagData] = useState<StudyDiagnosticsResp | null>(null)
+
   const [memoryOpen, setMemoryOpen] = useState<boolean>(false)
   const [memoryLoading, setMemoryLoading] = useState<boolean>(false)
   const [memoryBusy, setMemoryBusy] = useState<boolean>(false)
@@ -279,6 +292,7 @@ export function useStudy(): UseStudyResult {
       return
     }
     setEvalOpen(false)
+    setDiagOpen(false)
     setMemoryOpen(true)
     await refreshMemories(showSupersededRef.current)
   }, [memoryOpen, refreshMemories])
@@ -340,6 +354,7 @@ export function useStudy(): UseStudyResult {
       return
     }
     setMemoryOpen(false)
+    setDiagOpen(false)
     setEvalOpen(true)
     if (evalReport) return
     setEvalLoading(true)
@@ -352,6 +367,30 @@ export function useStudy(): UseStudyResult {
       setEvalLoading(false)
     }
   }, [evalOpen, evalReport])
+
+  const refreshDiagnostics = useCallback(async () => {
+    setDiagLoading(true)
+    setDiagError('')
+    try {
+      const resp = await getStudyDiagnostics(25)
+      setDiagData(resp)
+    } catch (err) {
+      setDiagError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDiagLoading(false)
+    }
+  }, [])
+
+  const toggleDiagPanel = useCallback(async () => {
+    if (diagOpen) {
+      setDiagOpen(false)
+      return
+    }
+    setEvalOpen(false)
+    setMemoryOpen(false)
+    setDiagOpen(true)
+    await refreshDiagnostics()
+  }, [diagOpen, refreshDiagnostics])
 
   const patchTurn = useCallback((localId: string, updater: (prev: StudyTurn) => StudyTurn) => {
     setTurns((prev) => prev.map((t) => (t.localId === localId ? updater(t) : t)))
@@ -902,6 +941,12 @@ export function useStudy(): UseStudyResult {
     evalLoading,
     evalReport,
     toggleEvalPanel,
+    diagOpen,
+    diagLoading,
+    diagError,
+    diagData,
+    toggleDiagPanel,
+    refreshDiagnostics,
     memoryOpen,
     memoryLoading,
     memoryBusy,

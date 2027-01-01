@@ -26,8 +26,11 @@ from .context_manager import (
     enrich_query_with_chapter,
     sanitize_chapter_context,
 )
+from .diagnostics import build_user_diagnostics
 from .embeddings import EmbeddingClient
+from .eval_trajectory import run_m6_full_eval
 from .graph import resume_study_agent_graph, run_study_agent_graph, should_use_agent_graph
+from .guardrails import inspect_input_guardrails, neutralize_external_text, validate_and_clean_citations
 from .memory_engine import apply_memory_operations, recall_memories, schedule_memory_extraction
 from .prompts import STARTER_PRESETS, build_rag_messages_with_stats
 from .retriever import retrieve_async
@@ -97,6 +100,8 @@ async def study_status(req: Request):
         "rerank_mode": s.study_rerank_mode,
         "agent_enabled": True,
         "memory_enabled": True,
+        "diagnostics_enabled": True,
+        "guardrails_enabled": True,
         "context_budget_tokens": DEFAULT_CONTEXT_BUDGET_TOKENS,
         "memories_summary": memories_summary,
         "embed_configured": EmbeddingClient().is_enabled(),
@@ -201,6 +206,30 @@ async def study_eval_latest(req: Request):
     }
 
 
+@router.get("/diagnostics")
+async def study_diagnostics(req: Request, limit: int = 25):
+    """M6 只读诊断、Trace 成本与红蓝安全看板数据接口（严格按当前 uid 隔离）。"""
+    denied = guard(req)
+    if denied:
+        return denied
+    uid = get_c_user(req)
+    if uid is None:
+        return JSONResponse({"error": "需要账号登录后查看诊断与成本看板"}, status_code=401)
+    safe_limit = max(1, min(int(limit or 25), 60))
+    quota_snap = quota.status(uid)
+    diag = build_user_diagnostics(uid, limit=safe_limit, quota_snapshot=quota_snap)
+    if diag.get("m6_eval") is None:
+        live_m6 = run_m6_full_eval(save=False)
+        diag["m6_eval"] = {
+            "id": 0,
+            "dataset_version": live_m6["dataset_version"],
+            "created_at": "实时自检",
+            "trajectory": live_m6["trajectory"],
+            "redteam": live_m6["redteam"],
+        }
+    return diag
+
+
 @router.post("/runs")
 async def run_study_qa(req: Request):
     """执行伴学问答：普通技术答疑走极速流式 RAG，工具/进度/测验/闪卡意图自动走 LangGraph + HITL 状态图。"""
@@ -215,8 +244,11 @@ async def run_study_qa(req: Request):
     query = str(body.get("query") or "").strip()
     if not query:
         return JSONResponse({"error": "请输入你想学习或排查的技术问题"}, status_code=400)
-    if len(query) > MAX_QUERY_LEN:
-        return JSONResponse({"error": f"问题过长（最多 {MAX_QUERY_LEN} 字）"}, status_code=400)
+
+    # M6 入口安全护栏初筛：拦截超长载荷、提示词套取与跨租户 uid 伪造（0 Token 消耗）
+    guard_res = inspect_input_guardrails(query, max_query_len=MAX_QUERY_LEN, body=body)
+    if not guard_res.allowed and guard_res.blocked_reason == "oversize_query":
+        return JSONResponse({"error": guard_res.message}, status_code=400)
 
     category = str(body.get("category") or "all").strip() or "all"
     try:
@@ -226,6 +258,12 @@ async def run_study_qa(req: Request):
 
     history = _sanitize_history(body.get("history"))
     chapter_context = sanitize_chapter_context(body.get("chapter_context"))
+    chapter_guard_flags: list[str] = []
+    if chapter_context.get("excerpt"):
+        safe_excerpt, chapter_guard_flags = neutralize_external_text(chapter_context["excerpt"])
+        chapter_context["excerpt"] = safe_excerpt
+        if chapter_guard_flags:
+            log.warning("M6 章节上下文触发外部注入中和 uid=%s flags=%s", uid, chapter_guard_flags)
     req_rerank = str(body.get("rerank_mode") or "").strip().lower()
     rerank_override = req_rerank if req_rerank in ALLOWED_RERANK_MODES else None
     force_agent = bool(body.get("agent_mode") is True)
@@ -238,6 +276,68 @@ async def run_study_qa(req: Request):
         req_session_id = int(body.get("session_id") or 0)
     except (TypeError, ValueError):
         req_session_id = 0
+
+    if not guard_res.allowed:
+        run_uuid = uuid.uuid4().hex[:12]
+        model_alias = get_model_alias()
+
+        async def _stream_guardrail_block():
+            t0 = time.perf_counter()
+            sess_id = req_session_id if (req_session_id > 0 and store.get_session(req_session_id, uid)) else int(
+                store.create_session(uid=uid, title=f"🛡️ 安全拦截：{query[:36]}", category=category)["id"]
+            )
+            yield _sse_frame(
+                {"type": "run_started", "run_id": run_uuid, "session_id": sess_id, "model": model_alias, "mode": "guardrail"}
+            )
+            step_g = {
+                "stage": "guardrail",
+                "label": f"M6 安全护栏拦截（{guard_res.blocked_reason}，0 Token 消耗）",
+                "ms": 0,
+            }
+            yield _sse_frame({"type": "step_status", **step_g})
+            yield _sse_frame({"type": "token", "delta": guard_res.message})
+            elapsed = int((time.perf_counter() - t0) * 1000)
+            ctx_stats = {"guardrail_reason": guard_res.blocked_reason, "guardrail_code": guard_res.code}
+            rid = store.create_run(
+                uid=uid,
+                run_uuid=run_uuid,
+                session_id=sess_id,
+                query=query,
+                category=category,
+                retrieval_mode="guardrail",
+                grounded=False,
+                steps=[step_g],
+                citations=[],
+                answer=guard_res.message,
+                status="blocked",
+                ttft_ms=elapsed,
+                total_ms=elapsed,
+                usage={},
+                context_stats=ctx_stats,
+                model=model_alias,
+            )
+            yield _sse_frame(
+                {
+                    "type": "done",
+                    "id": rid,
+                    "run_id": run_uuid,
+                    "session_id": sess_id,
+                    "status": "blocked",
+                    "grounded": False,
+                    "retrieval_mode": "guardrail",
+                    "ttft_ms": elapsed,
+                    "total_ms": elapsed,
+                    "usage": {},
+                    "context_stats": ctx_stats,
+                }
+            )
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(
+            _stream_guardrail_block(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     kb_stats = kb_store.get_stats()
     if kb_stats["docs_count"] == 0:
@@ -488,6 +588,17 @@ async def _stream_agent_graph_run(
             answer = f"已为你基于博客原文生成 **{len(quizzes)} 道随堂自测题**，可以直接在下方卡片作答并查看详细解析。"
         elif not answer:
             answer = "已完成工具检索与分析，如需进一步细化或生成速查卡请继续追问。"
+
+        answer, citation_audit = validate_and_clean_citations(answer, len(citations))
+        context_stats["citation_audit"] = citation_audit
+        if citation_audit.get("invalid_refs_removed"):
+            step_cite = {
+                "stage": "guardrail",
+                "label": f"输出引用校验：已清理越界角标 {citation_audit['invalid_refs_removed']}",
+                "ms": 0,
+            }
+            steps.append(step_cite)
+            yield _sse_frame({"type": "step_status", **step_cite})
 
         yield _sse_frame({"type": "token", "delta": answer})
         rid = store.create_run(
@@ -949,6 +1060,17 @@ async def _stream_fast_rag_run(
         steps.append(step_gen)
         yield _sse_frame({"type": "step_status", **step_gen})
 
+        cleaned_answer, citation_audit = validate_and_clean_citations(answer, len(citations))
+        context_stats["citation_audit"] = citation_audit
+        if citation_audit.get("invalid_refs_removed"):
+            step_cite = {
+                "stage": "guardrail",
+                "label": f"输出引用校验：已标记并清理越界角标 {citation_audit['invalid_refs_removed']}",
+                "ms": 0,
+            }
+            steps.append(step_cite)
+            yield _sse_frame({"type": "step_status", **step_cite})
+
         rid = store.create_run(
             uid=uid,
             run_uuid=run_uuid,
@@ -959,7 +1081,7 @@ async def _stream_fast_rag_run(
             grounded=True,
             steps=steps,
             citations=citations,
-            answer=answer,
+            answer=cleaned_answer,
             status="completed",
             ttft_ms=ttft_ms,
             total_ms=total_ms,

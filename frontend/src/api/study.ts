@@ -3,6 +3,7 @@ import { apiJson, gotoLogin } from './client'
 import type {
   ChatMessage,
   StudyChapterContext,
+  StudyDiagnosticsResp,
   StudyEvalLatestResp,
   StudyFlashcardDraft,
   StudyHistoryItem,
@@ -24,6 +25,10 @@ export function getStudyStatus(): Promise<StudyStatusResp> {
 
 export function getLatestStudyEval(): Promise<StudyEvalLatestResp> {
   return apiJson<StudyEvalLatestResp>('api/study/eval/latest')
+}
+
+export function getStudyDiagnostics(limit = 25): Promise<StudyDiagnosticsResp> {
+  return apiJson<StudyDiagnosticsResp>(`api/study/diagnostics?limit=${limit}`)
 }
 
 export function listStudyHistory(): Promise<{ items: StudyHistoryItem[] }> {

@@ -385,6 +385,26 @@ def list_runs(uid: str, limit: int = 80, db_path: str | Path | None = None) -> l
     return [dict(r) for r in rows]
 
 
+def list_runs_detailed(uid: str, limit: int = 30, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    """返回当前用户最近 N 条完整 Run 明细（供 M6 Trace 与成本诊断看板聚合）。"""
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, run_uuid, thread_id, session_id, uid, query, category, retrieval_mode, grounded,
+                   steps_json, citations_json, tool_calls_json, quizzes_json, pending_approval_json,
+                   answer, status, version, ttft_ms, total_ms, usage_json, cached_tokens,
+                   context_stats_json, model, created_at, updated_at
+            FROM study_runs
+            WHERE uid = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (uid, max(1, min(limit, 100))),
+        ).fetchall()
+    return [_decode_run_row(r) for r in rows]
+
+
 def get_run(rid: int, uid: str, db_path: str | Path | None = None) -> dict[str, Any] | None:
     with _lock, _connect(db_path) as conn:
         row = conn.execute(
@@ -689,19 +709,7 @@ def save_eval_run(
         return int(cur.lastrowid)
 
 
-def get_latest_eval_run(db_path: str | Path | None = None) -> dict[str, Any] | None:
-    init_db(db_path)
-    with _lock, _connect(db_path) as conn:
-        row = conn.execute(
-            """
-            SELECT id, uid, dataset_version, config_json, metrics_json, details_json, created_at
-            FROM study_eval_runs
-            ORDER BY id DESC
-            LIMIT 1
-            """
-        ).fetchone()
-    if row is None:
-        return None
+def _decode_eval_row(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     for src, dst, default in (
         ("config_json", "config", {}),
@@ -713,6 +721,38 @@ def get_latest_eval_run(db_path: str | Path | None = None) -> dict[str, Any] | N
         except Exception:
             d[dst] = default
     return d
+
+
+def get_latest_eval_run(db_path: str | Path | None = None) -> dict[str, Any] | None:
+    """获取最近一次 RAG 黄金评测结果（排除 M6 trajectory 专项行，确保 M2 基线面板零破坏）。"""
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, uid, dataset_version, config_json, metrics_json, details_json, created_at
+            FROM study_eval_runs
+            WHERE dataset_version NOT LIKE 'm6-%'
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    return _decode_eval_row(row) if row is not None else None
+
+
+def list_eval_runs(limit: int = 10, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    """列出最近 N 次所有评测历史（含 M2 RAG 基线与 M6 Trajectory/红蓝对抗报告）。"""
+    init_db(db_path)
+    with _lock, _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, uid, dataset_version, config_json, metrics_json, details_json, created_at
+            FROM study_eval_runs
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (max(1, min(limit, 50)),),
+        ).fetchall()
+    return [_decode_eval_row(r) for r in rows]
 
 
 # ================= M4 学习者长期记忆持久化（软覆盖审计链 + uid 严格隔离） =================
